@@ -1,0 +1,154 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.vault-3d-preserve {
+  forced-color-adjust: none;
+}
+
+.vault-topbar-glass {
+  background: linear-gradient(
+    90deg,
+    rgba(5, 150, 105, 0.82) 0%,
+    rgba(14, 116, 144, 0.84) 50%,
+    rgba(29, 78, 216, 0.84) 100%
+  );
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+  forced-color-adjust: none;
+}
+
+.vault-popup-green {
+  background-color: rgba(209, 250, 229, 0.88);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 2px solid rgba(16, 185, 129, 0.78);
+  color: #064e3b;
+  forced-color-adjust: none;
+}
+
+.vault-popup-green-bar {
+  background-color: rgba(167, 243, 208, 0.62);
+  border-color: rgba(16, 185, 129, 0.45);
+  forced-color-adjust: none;
+}
+
+.vault-btn-save {
+  background-color: #059669;
+  color: #ffffff;
+  border: 2px solid #065f46;
+  forced-color-adjust: none;
+}
+.vault-btn-save:hover:not(:disabled) {
+  background-color: #047857;
+}
+
+.vault-btn-primary {
+  background-color: #2563eb;
+  color: #ffffff;
+  border: 2px solid #1d4ed8;
+  forced-color-adjust: none;
+}
+.vault-btn-primary:hover:not(:disabled) {
+  background-color: #1d4ed8;
+}
+
+.vault-btn-danger {
+  background-color: #dc2626;
+  color: #ffffff;
+  border: 2px solid #991b1b;
+  forced-color-adjust: none;
+}
+.vault-btn-danger:hover:not(:disabled) {
+  background-color: #b91c1c;
+}
+
+.vault-btn-secondary {
+  background-color: rgba(255, 255, 255, 0.94);
+  color: #0f172a;
+  border: 2px solid #475569;
+  forced-color-adjust: none;
+}
+.vault-btn-secondary:hover:not(:disabled) {
+  background-color: #f1f5f9;
+}
+
+/* Official Google Sign-In button style */
+.gsi-material-button {
+  user-select: none;
+  appearance: none;
+  background-color: #ffffff;
+  background-image: none;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  box-sizing: border-box;
+  color: #0f172a;
+  cursor: pointer;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 500;
+  height: 44px;
+  letter-spacing: 0.15px;
+  outline: none;
+  overflow: hidden;
+  padding: 0 18px;
+  position: relative;
+  text-align: center;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  vertical-align: middle;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gsi-material-button:hover:not(:disabled) {
+  background-color: #f8fafc;
+  border-color: #94a3b8;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.12);
+}
+
+.gsi-material-button:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 2px;
+}
+
+.gsi-material-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.gsi-material-button-content-wrapper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.gsi-material-button-icon {
+  height: 18px;
+  width: 18px;
+  min-width: 18px;
+}

@@ -1,0 +1,362 @@
+{
+  "entities": {
+    "Member": {
+      "title": "Member",
+      "description": "Registered application user with admin-controlled ON/OFF access status.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the member."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified Google account email address (lowercase)."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name of the member."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Profile image URL."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "member"],
+          "description": "Access role within BrankasDrive."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "ON/OFF access toggle controlled by the admin."
+        },
+        "requestedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the member first requested access."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last status or profile update."
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "role", "enabled", "requestedAt", "updatedAt"]
+    },
+    "MemberInvite": {
+      "title": "MemberInvite",
+      "description": "Admin-managed pre-registration record to toggle ON/OFF access by email before or after sign-in.",
+      "type": "object",
+      "properties": {
+        "inviteId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic sanitized lowercase email identifier."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Lowercase email address of the invited member."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional admin note for identifying the member."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "ON/OFF access status assigned by the admin."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID who created the invite."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp."
+        }
+      },
+      "required": ["inviteId", "email", "note", "enabled", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "VaultCard": {
+      "title": "VaultCard",
+      "description": "User-defined custom menu card for organizing encrypted Drive items.",
+      "type": "object",
+      "properties": {
+        "cardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique custom card identifier."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner user UID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Custom card title."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Short subtitle for the custom card."
+        },
+        "icon": {
+          "type": "string",
+          "enum": ["folder", "briefcase", "heart", "shield", "code", "file", "bookmark", "key"],
+          "description": "Icon identifier for the card."
+        },
+        "color": {
+          "type": "string",
+          "enum": ["blue", "emerald", "amber", "rose", "cyan", "slate"],
+          "description": "Accent color key for the card."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp."
+        }
+      },
+      "required": ["cardId", "ownerUid", "name", "description", "icon", "color", "createdAt", "updatedAt"]
+    },
+    "VaultFile": {
+      "title": "VaultFile",
+      "description": "Metadata and integrity checksum for a compressed and AES-256-GCM encrypted item stored on Google Drive.",
+      "type": "object",
+      "properties": {
+        "fileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique vault record ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who owns this vault entry."
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Lowercase email of the owner."
+        },
+        "cardId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Target menu card ID (foto, video, url, html, data_pribadi, or custom cardId)."
+        },
+        "entryKind": {
+          "type": "string",
+          "enum": ["file", "url", "html", "note"],
+          "description": "Type of encrypted item stored in Drive."
+        },
+        "driveFileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Google Drive file ID for the encrypted .vlt container."
+        },
+        "driveFileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Obfuscated filename stored in Google Drive."
+        },
+        "driveFolderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Google Drive parent vault folder ID."
+        },
+        "originalName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Original unencrypted filename or entry title restored on download/view."
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Original MIME type."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["dokumen", "gambar", "arsip", "media", "lainnya"],
+          "description": "File category for filtering."
+        },
+        "originalSize": {
+          "type": "integer",
+          "description": "Original uncompressed size in bytes."
+        },
+        "compressedSize": {
+          "type": "integer",
+          "description": "Compressed payload size in bytes before encryption."
+        },
+        "encryptedSize": {
+          "type": "integer",
+          "description": "Final encrypted .vlt size uploaded to Google Drive in bytes."
+        },
+        "compressionAlgo": {
+          "type": "string",
+          "enum": ["gzip", "none"],
+          "description": "Lossless compression algorithm applied."
+        },
+        "encryptionAlgo": {
+          "type": "string",
+          "enum": ["AES-256-GCM"],
+          "description": "Authenticated encryption algorithm applied."
+        },
+        "sha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "SHA-256 digest of the original payload for lossless verification."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Upload timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last metadata update timestamp."
+        }
+      },
+      "required": [
+        "fileId",
+        "ownerUid",
+        "ownerEmail",
+        "cardId",
+        "entryKind",
+        "driveFileId",
+        "driveFileName",
+        "driveFolderId",
+        "originalName",
+        "mimeType",
+        "category",
+        "originalSize",
+        "compressedSize",
+        "encryptedSize",
+        "compressionAlgo",
+        "encryptionAlgo",
+        "sha256",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VaultConfig": {
+      "title": "VaultConfig",
+      "description": "Per-user zero-knowledge passphrase canary and Drive folder reference.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "User UID."
+        },
+        "canaryCiphertext": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Base64 AES-256-GCM encrypted verification token."
+        },
+        "canarySalt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Base64 PBKDF2 salt."
+        },
+        "canaryIv": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Base64 AES-GCM IV."
+        },
+        "driveFolderId": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Cached Google Drive vault folder ID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Setup timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp."
+        }
+      },
+      "required": ["uid", "canaryCiphertext", "canarySalt", "canaryIv", "driveFolderId", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Member accounts and admin-controlled ON/OFF access flags."
+    },
+    "/memberInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/MemberInvite" },
+      "description": "Pre-approved or disabled member email invites managed by the admin."
+    },
+    "/vaultCards/{cardId}": {
+      "schema": { "$ref": "#/entities/VaultCard" },
+      "description": "Custom menu cards created by users for organizing vault items."
+    },
+    "/vaultFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/VaultFile" },
+      "description": "Encrypted and compressed vault items metadata linked to Google Drive."
+    },
+    "/vaultConfig/{configUid}": {
+      "schema": { "$ref": "#/entities/VaultConfig" },
+      "description": "User-private cryptographic canary and Google Drive vault folder pointer."
+    }
+  }
+}

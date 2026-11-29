@@ -1,0 +1,96 @@
+/**
+ * Security Rules Verification Suite (Phase 0 TDD)
+ * Designed for @firebase/rules-unit-testing against firestore.rules
+ */
+export const dirtyDozenSecurityCases = [
+  {
+    name: '01. Unverified email spoof as owner must fail',
+    auth: { uid: 'spoof-uid', email: 'kangbas9411@gmail.com', email_verified: false },
+    operation: 'list',
+    path: 'members',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '02. Non-owner self-enabling without invite must fail',
+    auth: { uid: 'user-1', email: 'user1@example.com', email_verified: true },
+    operation: 'create',
+    path: 'members/user-1',
+    payload: { role: 'member', enabled: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '03. Non-owner claiming owner role must fail',
+    auth: { uid: 'user-2', email: 'user2@example.com', email_verified: true },
+    operation: 'create',
+    path: 'members/user-2',
+    payload: { role: 'owner', enabled: false },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '04. Non-owner toggling own enabled field must fail',
+    auth: { uid: 'user-3', email: 'user3@example.com', email_verified: true },
+    operation: 'update',
+    path: 'members/user-3',
+    payload: { enabled: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '05. Shadow update with ghost field on vaultFiles must fail',
+    auth: { uid: 'active-user', email: 'active@example.com', email_verified: true },
+    operation: 'update',
+    path: 'vaultFiles/file-1',
+    payload: { originalName: 'new.pdf', isAdminBypass: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '06. Disabled member creating vaultFile must fail',
+    auth: { uid: 'disabled-user', email: 'disabled@example.com', email_verified: true },
+    operation: 'create',
+    path: 'vaultFiles/file-2',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '07. Disabled member reading vaultFile by get must fail',
+    auth: { uid: 'disabled-user', email: 'disabled@example.com', email_verified: true },
+    operation: 'get',
+    path: 'vaultFiles/file-disabled',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '08. Cross-user vaultFile read must fail',
+    auth: { uid: 'active-user', email: 'active@example.com', email_verified: true },
+    operation: 'get',
+    path: 'vaultFiles/other-users-file',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '09. Document ID poisoning with invalid characters must fail',
+    auth: { uid: 'active-user', email: 'active@example.com', email_verified: true },
+    operation: 'create',
+    path: 'vaultFiles/invalid..id$$',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '10. Backdated createdAt timestamp must fail',
+    auth: { uid: 'active-user', email: 'active@example.com', email_verified: true },
+    operation: 'create',
+    path: 'vaultFiles/file-3',
+    payload: { createdAt: '2020-01-01T00:00:00Z' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '11. Mutating immutable sha256 or driveFileId must fail',
+    auth: { uid: 'active-user', email: 'active@example.com', email_verified: true },
+    operation: 'update',
+    path: 'vaultFiles/file-1',
+    payload: { sha256: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '12. Non-owner listing members PII collection must fail',
+    auth: { uid: 'active-user', email: 'active@example.com', email_verified: true },
+    operation: 'list',
+    path: 'members',
+    expected: 'PERMISSION_DENIED',
+  },
+];

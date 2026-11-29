@@ -1,0 +1,6 @@
+{
+  "name": "BrankasDrive",
+  "description": "Aplikasi berangkas penyimpanan file terkompresi dan terenkripsi AES-256-GCM yang terintegrasi dengan Google Drive serta kontrol akses anggota ON/OFF oleh pemilik.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

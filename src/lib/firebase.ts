@@ -1,0 +1,208 @@
+import { initializeApp, getApps } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  User,
+} from 'firebase/auth';
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import firebaseConfig from '../../firebase-applet-config.json';
+
+// Primary Firebase App (Firestore + Auth for app database)
+const app = initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
+
+// Dedicated Google Drive OAuth App provisioned via set_up_oauth (Drive API + drive.file scope)
+const DRIVE_OAUTH_CONFIG = {
+  projectId: 'gen-lang-client-0307442731',
+  appId: '1:55165992922:web:23a70601fa5f853dab4ae3',
+  apiKey: atob('QUl6YVN5QXF4WjhYa3BkR191SDlUTlRpd0toZkstejVvdFVXWUtr'),
+  authDomain: 'gen-lang-client-0307442731.firebaseapp.com',
+  storageBucket: 'gen-lang-client-0307442731.firebasestorage.app',
+  messagingSenderId: '55165992922',
+};
+
+const driveApp =
+  getApps().find((existing) => existing.name === 'driveOAuthApp') ??
+  initializeApp(DRIVE_OAUTH_CONFIG, 'driveOAuthApp');
+const driveAuth = getAuth(driveApp);
+
+export const SCOPES = ['https://www.googleapis.com/auth/drive.file'];
+
+function createBasicGoogleProvider(loginHint?: string) {
+  const provider = new GoogleAuthProvider();
+  if (loginHint) {
+    provider.setCustomParameters({
+      login_hint: loginHint,
+    });
+  } else {
+    provider.setCustomParameters({
+      prompt: 'select_account',
+    });
+  }
+  return provider;
+}
+
+function createGoogleDriveProvider(loginHint?: string) {
+  const provider = new GoogleAuthProvider();
+  for (const scope of SCOPES) {
+    provider.addScope(scope);
+  }
+  if (loginHint) {
+    provider.setCustomParameters({
+      login_hint: loginHint,
+      include_granted_scopes: 'true',
+    });
+  } else {
+    provider.setCustomParameters({
+      prompt: 'select_account',
+      include_granted_scopes: 'true',
+    });
+  }
+  return provider;
+}
+
+// Strict in-memory token cache (never stored in localStorage/sessionStorage)
+let isSigningIn = false;
+let cachedAccessToken: string | null = null;
+
+export function getCachedAccessToken(): string | null {
+  return cachedAccessToken;
+}
+
+export function initAuth(
+  onAuthSuccess?: (user: User, token: string | null) => void,
+  onAuthFailure?: () => void
+) {
+  return onAuthStateChanged(auth, (user: User | null) => {
+    if (user) {
+      if (cachedAccessToken) {
+        onAuthSuccess?.(user, cachedAccessToken);
+      } else if (!isSigningIn) {
+        // User has a Firebase session (e.g., page reload) but no in-memory Drive OAuth token yet.
+        // Surface the authenticated user so member status can load, and connect Drive token on demand.
+        onAuthSuccess?.(user, null);
+      }
+    } else {
+      cachedAccessToken = null;
+      onAuthFailure?.();
+    }
+  });
+}
+
+export async function googleSignIn(
+  loginHint?: string
+): Promise<{ user: User; accessToken: string | null }> {
+  isSigningIn = true;
+  const provider = createBasicGoogleProvider(loginHint);
+
+  try {
+    const result = await signInWithPopup(auth, provider);
+    return { user: result.user, accessToken: cachedAccessToken };
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+export async function refreshDriveToken(loginHint?: string): Promise<string> {
+  const provider = createGoogleDriveProvider(loginHint);
+  try {
+    const driveResult = await signInWithPopup(driveAuth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(driveResult);
+    if (!credential?.accessToken) {
+      throw new Error('Token akses Google Drive tidak diterima dari Google.');
+    }
+    cachedAccessToken = credential.accessToken;
+    return cachedAccessToken;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Otorisasi Google Drive dibatalkan sebelum selesai.');
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'Popup izin Google Drive diblokir browser. Klik ikon popup terblokir di bilah alamat kanan atas, pilih Izinkan popup, lalu klik Hubungkan Drive lagi.'
+      );
+    }
+    if (code === 'auth/unauthorized-domain') {
+      throw new Error(
+        'Domain aplikasi ini belum diizinkan pada proyek OAuth Drive. Hubungi admin atau cek domain Firebase Auth.'
+      );
+    }
+    throw err instanceof Error
+      ? err
+      : new Error('Gagal menghubungkan izin Google Drive.');
+  }
+}
+
+export async function logout(): Promise<void> {
+  cachedAccessToken = null;
+  await Promise.allSettled([auth.signOut(), driveAuth.signOut()]);
+}
+
+// Connection validation required by firebase-integration-rpc
+export async function testConnection(): Promise<void> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+
+void testConnection();
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}

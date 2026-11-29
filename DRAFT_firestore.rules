@@ -1,0 +1,277 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny all reads and writes
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email is string && request.auth.token.email_verified == true;
+    }
+
+    function userEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function emailKey(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isOwner() {
+      return isVerifiedEmail() && userEmail() == 'kangbas9411@gmail.com';
+    }
+
+    function isActiveMember() {
+      return isVerifiedEmail()
+        && exists(/databases/$(database)/documents/members/$(request.auth.uid))
+        && get(/databases/$(database)/documents/members/$(request.auth.uid)).data.enabled == true;
+    }
+
+    function isActiveAccess() {
+      return isOwner() || isActiveMember();
+    }
+
+    // Entity validators (strict keys, types, sizes, regex)
+    function isValidMember(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'role', 'enabled', 'requestedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'enabled', 'requestedAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.role in ['owner', 'member']
+        && data.enabled is bool
+        && data.requestedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberInvite(data) {
+      return data.keys().hasAll(['inviteId', 'email', 'note', 'enabled', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['inviteId', 'email', 'note', 'enabled', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.inviteId)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.note is string && data.note.size() <= 200
+        && data.enabled is bool
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVaultFile(data) {
+      return data.keys().hasAll([
+          'fileId', 'ownerUid', 'ownerEmail', 'driveFileId', 'driveFileName',
+          'driveFolderId', 'originalName', 'mimeType', 'category',
+          'originalSize', 'compressedSize', 'encryptedSize',
+          'compressionAlgo', 'encryptionAlgo', 'sha256', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'fileId', 'ownerUid', 'ownerEmail', 'driveFileId', 'driveFileName',
+          'driveFolderId', 'originalName', 'mimeType', 'category',
+          'originalSize', 'compressedSize', 'encryptedSize',
+          'compressionAlgo', 'encryptionAlgo', 'sha256', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.fileId)
+        && isValidId(data.ownerUid)
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 254
+        && data.driveFileId is string && data.driveFileId.size() >= 1 && data.driveFileId.size() <= 256
+        && data.driveFileName is string && data.driveFileName.size() >= 1 && data.driveFileName.size() <= 256
+        && data.driveFolderId is string && data.driveFolderId.size() >= 1 && data.driveFolderId.size() <= 256
+        && data.originalName is string && data.originalName.size() >= 1 && data.originalName.size() <= 256
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 160
+        && data.category in ['dokumen', 'gambar', 'arsip', 'media', 'lainnya']
+        && data.originalSize is int && data.originalSize >= 0
+        && data.compressedSize is int && data.compressedSize >= 0
+        && data.encryptedSize is int && data.encryptedSize >= 0
+        && data.compressionAlgo in ['gzip', 'none']
+        && data.encryptionAlgo == 'AES-256-GCM'
+        && data.sha256 is string && data.sha256.size() == 64 && data.sha256.matches('^[a-f0-9]{64}$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVaultConfig(data) {
+      return data.keys().hasAll(['uid', 'canaryCiphertext', 'canarySalt', 'canaryIv', 'driveFolderId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'canaryCiphertext', 'canarySalt', 'canaryIv', 'driveFolderId', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.canaryCiphertext is string && data.canaryCiphertext.size() >= 1 && data.canaryCiphertext.size() <= 512
+        && data.canarySalt is string && data.canarySalt.size() >= 1 && data.canarySalt.size() <= 128
+        && data.canaryIv is string && data.canaryIv.size() >= 1 && data.canaryIv.size() <= 64
+        && data.driveFolderId is string && data.driveFolderId.size() <= 256
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 1. Members collection (Owner ON/OFF control + isolated self-profile)
+    match /members/{memberId} {
+      allow get: if isOwner() || (isVerifiedEmail() && isValidId(memberId) && memberId == request.auth.uid);
+      allow list: if isOwner();
+
+      allow create: if isVerifiedEmail()
+        && isValidId(memberId)
+        && memberId == request.auth.uid
+        && isValidMember(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().email == userEmail()
+        && incoming().requestedAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner() && incoming().role == 'owner' && incoming().enabled == true)
+          || (
+            incoming().role == 'member' && (
+              incoming().enabled == false
+              || (
+                exists(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email)))
+                && get(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email))).data.enabled == true
+              )
+            )
+          )
+        );
+
+      allow update: if isVerifiedEmail()
+        && isValidId(memberId)
+        && isValidMember(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().requestedAt == existing().requestedAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'role', 'updatedAt']))
+          || (
+            memberId == request.auth.uid
+            && incoming().role == existing().role
+            && incoming().enabled == existing().enabled
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isOwner() && isValidId(memberId) && memberId != request.auth.uid;
+    }
+
+    // 2. Member Invites collection (Pre-approved or pre-disabled emails by Owner)
+    match /memberInvites/{inviteId} {
+      allow get: if isOwner() || (isVerifiedEmail() && isValidId(inviteId) && inviteId == emailKey(request.auth.token.email));
+      allow list: if isOwner();
+
+      allow create: if isOwner()
+        && isValidId(inviteId)
+        && isValidMemberInvite(incoming())
+        && incoming().inviteId == inviteId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner()
+        && isValidId(inviteId)
+        && isValidMemberInvite(incoming())
+        && incoming().inviteId == existing().inviteId
+        && incoming().email == existing().email
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'note', 'updatedAt']);
+
+      allow delete: if isOwner() && isValidId(inviteId);
+    }
+
+    // 3. Vault Files metadata collection
+    match /vaultFiles/{fileId} {
+      allow get: if isVerifiedEmail()
+        && isValidId(fileId)
+        && existing().ownerUid == request.auth.uid
+        && isActiveAccess();
+
+      allow list: if isVerifiedEmail()
+        && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedEmail()
+        && isValidId(fileId)
+        && isValidVaultFile(incoming())
+        && incoming().fileId == fileId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().ownerEmail == userEmail()
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isActiveAccess();
+
+      allow update: if isVerifiedEmail()
+        && isValidId(fileId)
+        && isValidVaultFile(incoming())
+        && incoming().fileId == existing().fileId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().ownerEmail == existing().ownerEmail
+        && incoming().driveFileId == existing().driveFileId
+        && incoming().driveFileName == existing().driveFileName
+        && incoming().driveFolderId == existing().driveFolderId
+        && incoming().mimeType == existing().mimeType
+        && incoming().originalSize == existing().originalSize
+        && incoming().compressedSize == existing().compressedSize
+        && incoming().encryptedSize == existing().encryptedSize
+        && incoming().compressionAlgo == existing().compressionAlgo
+        && incoming().encryptionAlgo == existing().encryptionAlgo
+        && incoming().sha256 == existing().sha256
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().ownerUid == request.auth.uid
+        && isActiveAccess()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['originalName', 'category', 'updatedAt']);
+
+      allow delete: if isVerifiedEmail()
+        && isValidId(fileId)
+        && existing().ownerUid == request.auth.uid
+        && isActiveAccess();
+    }
+
+    // 4. Per-user Vault Config (passphrase verifier canary & Drive folder ID)
+    match /vaultConfig/{configUid} {
+      allow get: if isVerifiedEmail()
+        && isValidId(configUid)
+        && configUid == request.auth.uid
+        && isActiveAccess();
+
+      allow list: if isVerifiedEmail()
+        && resource.data.uid == request.auth.uid;
+
+      allow create: if isVerifiedEmail()
+        && isValidId(configUid)
+        && configUid == request.auth.uid
+        && isValidVaultConfig(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isActiveAccess();
+
+      allow update: if isVerifiedEmail()
+        && isValidId(configUid)
+        && configUid == request.auth.uid
+        && isValidVaultConfig(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isActiveAccess()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['canaryCiphertext', 'canarySalt', 'canaryIv', 'driveFolderId', 'updatedAt']);
+
+      allow delete: if isVerifiedEmail()
+        && isValidId(configUid)
+        && configUid == request.auth.uid
+        && isActiveAccess();
+    }
+  }
+}

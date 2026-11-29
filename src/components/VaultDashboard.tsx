@@ -1,0 +1,1934 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronRight,
+  Download,
+  Eye,
+  FileArchive,
+  FileCode2,
+  FileLock2,
+  FileText,
+  Film,
+  FolderLock,
+  Globe,
+  HardDrive,
+  Image as ImageIcon,
+  Info,
+  KeyRound,
+  LayoutGrid,
+  List,
+  Lock,
+  LogOut,
+  Menu,
+  MoreHorizontal,
+  MoreVertical,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  computeSha256Hex,
+  createPassphraseCanary,
+  decompressLossless,
+  decryptVaultContainer,
+} from '../lib/cryptoVault';
+import {
+  deleteDriveFile,
+  downloadEncryptedBlobFromDrive,
+  DriveAuthExpiredError,
+} from '../lib/driveClient';
+import {
+  calcSavingsPercent,
+  formatBytes,
+  formatTimestampID,
+} from '../lib/formatters';
+import {
+  deleteVaultCardRecord,
+  deleteVaultFileRecord,
+  saveVaultConfig,
+} from '../lib/vaultFirestore';
+import {
+  BUILT_IN_CARDS,
+  CardIconKey,
+  DriveStorageQuota,
+  FileCategory,
+  inferCardIdFromFile,
+  MemberInviteRecord,
+  MemberRecord,
+  VaultCardRecord,
+  VaultConfigRecord,
+  VaultFileRecord,
+  VaultMenuCardDef,
+} from '../types/vault';
+import { Card3DIcon, SOLID_CARD_THEMES } from './Card3DArt';
+import { CardFolderWorkspace } from './CardFolderWorkspace';
+import { ChatGPTSettingsPopup } from './ChatGPTSettingsPopup';
+import { ConfirmActionModal } from './ConfirmActionModal';
+import { CreateCardModal } from './CreateCardModal';
+import {
+  DecryptedContentModal,
+  DecryptedViewerPayload,
+} from './DecryptedContentModal';
+import { FileDetailsDrawer } from './FileDetailsDrawer';
+import { FileLongPressModal } from './FileLongPressModal';
+import { OwnerAccessPanel } from './OwnerAccessPanel';
+import { QuickVaultEntryModal } from './QuickVaultEntryModal';
+import { UploadPipelineModal } from './UploadPipelineModal';
+import { VaultPassphraseModal } from './VaultPassphraseModal';
+
+type ActiveSection = 'vault' | 'members' | 'security';
+
+interface VaultDashboardProps {
+  userEmail: string;
+  userName: string;
+  userUid: string;
+  isOwner: boolean;
+  files: VaultFileRecord[];
+  filesLoading: boolean;
+  customCards: VaultCardRecord[];
+  members: MemberRecord[];
+  invites: MemberInviteRecord[];
+  vaultConfig: VaultConfigRecord | null;
+  configLoaded: boolean;
+  passphrase: string | null;
+  accessToken: string | null;
+  driveQuota: DriveStorageQuota | null;
+  externalError?: string | null;
+  onClearExternalError?: () => void;
+  themeMode: 'dark' | 'light';
+  onChangeTheme: (mode: 'dark' | 'light') => void;
+  onSetPassphrase: (
+    passphrase: string,
+    newCanary?: { canaryCiphertext: string; canarySalt: string; canaryIv: string }
+  ) => Promise<void>;
+  onLockVault: () => void;
+  onRefreshDriveAuth: () => Promise<string | null>;
+  onFolderResolved: (folderId: string) => void;
+  onLogout: () => void;
+}
+
+export const VaultDashboard: React.FC<VaultDashboardProps> = ({
+  userEmail,
+  userName,
+  userUid,
+  isOwner,
+  files,
+  filesLoading,
+  customCards,
+  members,
+  invites,
+  vaultConfig,
+  configLoaded,
+  passphrase,
+  accessToken,
+  driveQuota,
+  externalError,
+  onClearExternalError,
+  themeMode,
+  onChangeTheme,
+  onSetPassphrase,
+  onLockVault,
+  onRefreshDriveAuth,
+  onFolderResolved,
+  onLogout,
+}) => {
+  const [section, setSection] = useState<ActiveSection>('vault');
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [layoutMode, setLayoutMode] = useState<'grid' | 'list'>('grid');
+  const [folderViewMode, setFolderViewMode] = useState<'grid' | 'list'>('grid');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [settingsPopupOpen, setSettingsPopupOpen] = useState(false);
+
+  const [categoryFilter, setCategoryFilter] = useState<'semua' | FileCategory>('semua');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [quickEntryOpen, setQuickEntryOpen] = useState(false);
+  const [createCardOpen, setCreateCardOpen] = useState(false);
+  const [editingCard, setEditingCard] = useState<VaultCardRecord | null>(null);
+  const [deleteCardTarget, setDeleteCardTarget] = useState<VaultCardRecord | null>(null);
+  const [isDeletingCard, setIsDeletingCard] = useState(false);
+
+  const [passModalOpen, setPassModalOpen] = useState(false);
+  const [selectedFile, setSelectedFile] = useState<VaultFileRecord | null>(null);
+  const [decryptedViewer, setDecryptedViewer] = useState<DecryptedViewerPayload | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<VaultFileRecord | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const [longPressTarget, setLongPressTarget] = useState<VaultFileRecord | null>(null);
+  const [longPressAction, setLongPressAction] = useState<'download' | 'copy' | 'share' | null>(null);
+  const overviewPressTimerRef = useRef<number | null>(null);
+
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
+  // Change passphrase state
+  const [newPass, setNewPass] = useState('');
+  const [confirmNewPass, setConfirmNewPass] = useState('');
+  const [passChangeMsg, setPassChangeMsg] = useState<string | null>(null);
+  const [isChangingPass, setIsChangingPass] = useState(false);
+
+  const allMenuCards = useMemo<VaultMenuCardDef[]>(() => {
+    const mappedCustom: VaultMenuCardDef[] = customCards.map((c) => ({
+      cardId: c.cardId,
+      name: c.name,
+      description: c.description || 'Kartu brankas kustom Anda.',
+      icon: c.icon as CardIconKey,
+      color: c.color,
+      isBuiltIn: false,
+      defaultKind: 'note',
+    }));
+    return [...BUILT_IN_CARDS, ...mappedCustom];
+  }, [customCards]);
+
+  const activeCard = useMemo(
+    () => allMenuCards.find((c) => c.cardId === selectedCardId) ?? null,
+    [allMenuCards, selectedCardId]
+  );
+
+  // Compute item counts and sizes per card
+  const cardMetrics = useMemo(() => {
+    const map = new Map<string, { count: number; storedBytes: number; originalBytes: number }>();
+    for (const f of files) {
+      const cid = f.cardId || inferCardIdFromFile(f.originalName, f.mimeType);
+      const prev = map.get(cid) || { count: 0, storedBytes: 0, originalBytes: 0 };
+      prev.count += 1;
+      prev.storedBytes += f.encryptedSize || 0;
+      prev.originalBytes += f.originalSize || 0;
+      map.set(cid, prev);
+    }
+    return map;
+  }, [files]);
+
+  const filteredFiles = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return files.filter((f) => {
+      const resolvedCard = f.cardId || inferCardIdFromFile(f.originalName, f.mimeType);
+      if (selectedCardId && resolvedCard !== selectedCardId) return false;
+      if (categoryFilter !== 'semua' && f.category !== categoryFilter) return false;
+      if (!q) return true;
+      return (
+        f.originalName.toLowerCase().includes(q) ||
+        f.mimeType.toLowerCase().includes(q) ||
+        f.sha256.toLowerCase().includes(q)
+      );
+    });
+  }, [files, selectedCardId, categoryFilter, searchQuery]);
+
+  const stats = useMemo(() => {
+    let originalTotal = 0;
+    let storedTotal = 0;
+    for (const f of files) {
+      originalTotal += f.originalSize || 0;
+      storedTotal += f.encryptedSize || 0;
+    }
+    const savedBytes = Math.max(0, originalTotal - storedTotal);
+    const savingsPct = calcSavingsPercent(originalTotal, storedTotal);
+    return {
+      count: files.length,
+      originalTotal,
+      storedTotal,
+      savedBytes,
+      savingsPct,
+    };
+  }, [files]);
+
+  const decryptAndVerifyBytes = async (file: VaultFileRecord): Promise<Uint8Array> => {
+    if (!passphrase) {
+      setPassModalOpen(true);
+      throw new Error('Brankas masih terkunci. Silakan masukkan kata sandi brankas.');
+    }
+
+    let token = accessToken;
+    if (!token) {
+      token = await onRefreshDriveAuth();
+      if (!token) {
+        throw new Error('Izin akses Google Drive diperlukan untuk mengambil file dari Drive.');
+      }
+    }
+
+    let encryptedBytes: Uint8Array;
+    try {
+      encryptedBytes = await downloadEncryptedBlobFromDrive(token, file.driveFileId);
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        const refreshed = await onRefreshDriveAuth();
+        if (!refreshed) throw err;
+        encryptedBytes = await downloadEncryptedBlobFromDrive(refreshed, file.driveFileId);
+      } else {
+        throw err;
+      }
+    }
+
+    const { payload, algo } = await decryptVaultContainer(encryptedBytes, passphrase);
+    const restoredBytes = decompressLossless(payload, algo);
+
+    const actualHash = await computeSha256Hex(restoredBytes);
+    if (actualHash !== file.sha256) {
+      throw new Error(
+        'Pemeriksaan SHA-256 gagal: hasil dekripsi tidak identik dengan checksum asli.'
+      );
+    }
+    return restoredBytes;
+  };
+
+  const handleDownloadFile = async (file: VaultFileRecord) => {
+    setStatusNotice(null);
+    if (!passphrase) {
+      setPassModalOpen(true);
+      return;
+    }
+
+    setDownloadingId(file.fileId);
+    setLongPressAction('download');
+    try {
+      const restoredBytes = await decryptAndVerifyBytes(file);
+      const copyBuffer = new Uint8Array(restoredBytes.byteLength);
+      copyBuffer.set(restoredBytes);
+      const blob = new Blob([copyBuffer.buffer], {
+        type: file.mimeType || 'application/octet-stream',
+      });
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = file.originalName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+
+      setLongPressTarget(null);
+      setStatusNotice({
+        type: 'success',
+        message: `${file.originalName} berhasil didekripsi, didekompresi, dan diverifikasi SHA-256 (100% identik dengan file asli).`,
+      });
+    } catch (err) {
+      setStatusNotice({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Gagal mendekripsi atau mengunduh file.',
+      });
+    } finally {
+      setDownloadingId(null);
+      setLongPressAction(null);
+    }
+  };
+
+  const handleCopyFile = async (file: VaultFileRecord) => {
+    setStatusNotice(null);
+    if (!passphrase) {
+      setLongPressTarget(null);
+      setPassModalOpen(true);
+      return;
+    }
+
+    setDownloadingId(file.fileId);
+    setLongPressAction('copy');
+    try {
+      const restoredBytes = await decryptAndVerifyBytes(file);
+      const isTextLike =
+        file.entryKind === 'url' ||
+        file.entryKind === 'html' ||
+        file.entryKind === 'note' ||
+        file.mimeType.startsWith('text/') ||
+        file.mimeType === 'application/json' ||
+        file.mimeType === 'image/svg+xml';
+
+      if (isTextLike) {
+        const text = new TextDecoder().decode(restoredBytes);
+        await navigator.clipboard.writeText(text);
+        setLongPressTarget(null);
+        setStatusNotice({
+          type: 'success',
+          message: `Isi "${file.originalName}" berhasil didekripsi dan disalin ke clipboard.`,
+        });
+        return;
+      }
+
+      if (
+        file.mimeType.startsWith('image/') &&
+        typeof ClipboardItem !== 'undefined' &&
+        navigator.clipboard?.write
+      ) {
+        try {
+          const copyBuffer = new Uint8Array(restoredBytes.byteLength);
+          copyBuffer.set(restoredBytes);
+          const rawBlob = new Blob([copyBuffer.buffer], { type: file.mimeType });
+          const pngBlob: Blob =
+            file.mimeType === 'image/png'
+              ? rawBlob
+              : await new Promise<Blob>((resolve, reject) => {
+                  const img = new Image();
+                  const url = URL.createObjectURL(rawBlob);
+                  img.onload = () => {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = img.naturalWidth || img.width;
+                    canvas.height = img.naturalHeight || img.height;
+                    const ctx = canvas.getContext('2d');
+                    if (!ctx) {
+                      URL.revokeObjectURL(url);
+                      reject(new Error('Canvas context unavailable'));
+                      return;
+                    }
+                    ctx.drawImage(img, 0, 0);
+                    canvas.toBlob((out) => {
+                      URL.revokeObjectURL(url);
+                      if (out) resolve(out);
+                      else reject(new Error('Gagal mengonversi gambar'));
+                    }, 'image/png');
+                  };
+                  img.onerror = () => {
+                    URL.revokeObjectURL(url);
+                    reject(new Error('Gagal memuat gambar'));
+                  };
+                  img.src = url;
+                });
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+          setLongPressTarget(null);
+          setStatusNotice({
+            type: 'success',
+            message: `Gambar "${file.originalName}" berhasil didekripsi dan disalin ke clipboard.`,
+          });
+          return;
+        } catch {
+          // Fall back to metadata copy below when browser/iframe restricts binary clipboard
+        }
+      }
+
+      await navigator.clipboard.writeText(
+        `${file.originalName} (${formatBytes(file.originalSize)}) · SHA-256: ${file.sha256}`
+      );
+      setLongPressTarget(null);
+      setStatusNotice({
+        type: 'success',
+        message: `File "${file.originalName}" terverifikasi. Info & checksum SHA-256 disalin ke clipboard (gunakan Unduh untuk menyimpan file biner).`,
+      });
+    } catch (err) {
+      setStatusNotice({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Gagal menyalin file ke clipboard.',
+      });
+    } finally {
+      setDownloadingId(null);
+      setLongPressAction(null);
+    }
+  };
+
+  const handleShareFile = async (file: VaultFileRecord) => {
+    setStatusNotice(null);
+    if (!passphrase) {
+      setLongPressTarget(null);
+      setPassModalOpen(true);
+      return;
+    }
+
+    setDownloadingId(file.fileId);
+    setLongPressAction('share');
+    try {
+      const restoredBytes = await decryptAndVerifyBytes(file);
+      const copyBuffer = new Uint8Array(restoredBytes.byteLength);
+      copyBuffer.set(restoredBytes);
+      const restoredFile = new File([copyBuffer.buffer], file.originalName, {
+        type: file.mimeType || 'application/octet-stream',
+      });
+
+      const navShare = navigator.share?.bind(navigator);
+      const canShareFiles =
+        typeof navigator.canShare === 'function' && navigator.canShare({ files: [restoredFile] });
+
+      if (navShare && canShareFiles) {
+        await navShare({
+          title: file.originalName,
+          files: [restoredFile],
+        });
+        setLongPressTarget(null);
+        setStatusNotice({
+          type: 'success',
+          message: `"${file.originalName}" siap dibagikan.`,
+        });
+        return;
+      }
+
+      if (
+        navShare &&
+        (file.entryKind === 'url' || file.entryKind === 'html' || file.entryKind === 'note')
+      ) {
+        const text = new TextDecoder().decode(restoredBytes);
+        await navShare({
+          title: file.originalName,
+          text,
+        });
+        setLongPressTarget(null);
+        setStatusNotice({
+          type: 'success',
+          message: `"${file.originalName}" berhasil dibagikan.`,
+        });
+        return;
+      }
+
+      // Graceful fallback when native Web Share API is unavailable or blocked inside iframe
+      if (file.entryKind === 'url' || file.entryKind === 'note' || file.entryKind === 'html') {
+        const text = new TextDecoder().decode(restoredBytes);
+        await navigator.clipboard.writeText(text);
+        setLongPressTarget(null);
+        setStatusNotice({
+          type: 'success',
+          message: `Browser tidak mendukung dialog berbagi langsung; isi "${file.originalName}" telah disalin ke clipboard agar mudah dibagikan.`,
+        });
+      } else {
+        await navigator.clipboard.writeText(
+          `${file.originalName} (${formatBytes(file.originalSize)}) · SHA-256: ${file.sha256}`
+        );
+        setLongPressTarget(null);
+        setStatusNotice({
+          type: 'success',
+          message: `Berbagi file langsung belum didukung browser ini. Info "${file.originalName}" disalin—gunakan tombol Unduh untuk mengirim file.`,
+        });
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        setLongPressTarget(null);
+        return;
+      }
+      setStatusNotice({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Gagal membagikan file.',
+      });
+    } finally {
+      setDownloadingId(null);
+      setLongPressAction(null);
+    }
+  };
+
+  const handleViewDecryptedText = async (file: VaultFileRecord) => {
+    setStatusNotice(null);
+    if (!passphrase) {
+      setPassModalOpen(true);
+      return;
+    }
+    setDownloadingId(file.fileId);
+    try {
+      const restoredBytes = await decryptAndVerifyBytes(file);
+      const text = new TextDecoder().decode(restoredBytes);
+      const kind: 'url' | 'html' | 'note' =
+        file.entryKind === 'url' || file.entryKind === 'html' || file.entryKind === 'note'
+          ? file.entryKind
+          : file.mimeType === 'text/html'
+          ? 'html'
+          : 'note';
+      setDecryptedViewer({ file, text, kind });
+    } catch (err) {
+      setStatusNotice({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Gagal membuka item terenkripsi.',
+      });
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const handleConfirmDeleteFile = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
+    setStatusNotice(null);
+
+    try {
+      let token = accessToken;
+      if (!token) {
+        token = await onRefreshDriveAuth();
+      }
+      if (token) {
+        try {
+          await deleteDriveFile(token, deleteTarget.driveFileId);
+        } catch (err) {
+          if (err instanceof DriveAuthExpiredError) {
+            const refreshed = await onRefreshDriveAuth();
+            if (refreshed) {
+              await deleteDriveFile(refreshed, deleteTarget.driveFileId);
+            } else {
+              throw err;
+            }
+          } else {
+            throw err;
+          }
+        }
+      } else {
+        throw new Error('Izin akses Google Drive diperlukan untuk menghapus file dari Drive.');
+      }
+
+      await deleteVaultFileRecord(deleteTarget.fileId);
+      if (selectedFile?.fileId === deleteTarget.fileId) {
+        setSelectedFile(null);
+      }
+      setStatusNotice({
+        type: 'success',
+        message: `${deleteTarget.originalName} telah dihapus dari Google Drive dan indeks brankas.`,
+      });
+      setDeleteTarget(null);
+    } catch (err) {
+      setStatusNotice({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Gagal menghapus file.',
+      });
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleConfirmDeleteCard = async () => {
+    if (!deleteCardTarget) return;
+    setIsDeletingCard(true);
+    try {
+      await deleteVaultCardRecord(deleteCardTarget.cardId);
+      if (selectedCardId === deleteCardTarget.cardId) {
+        setSelectedCardId(null);
+      }
+      setDeleteCardTarget(null);
+      setStatusNotice({
+        type: 'success',
+        message: `Kartu "${deleteCardTarget.name}" telah dihapus.`,
+      });
+    } catch (err) {
+      setStatusNotice({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Gagal menghapus kartu.',
+      });
+    } finally {
+      setIsDeletingCard(false);
+    }
+  };
+
+  const handleUpdatePassphrase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPassChangeMsg(null);
+    if (newPass.length < 8) {
+      setPassChangeMsg('Kata sandi baru minimal 8 karakter.');
+      return;
+    }
+    if (newPass !== confirmNewPass) {
+      setPassChangeMsg('Konfirmasi kata sandi tidak sama.');
+      return;
+    }
+    setIsChangingPass(true);
+    try {
+      const canary = await createPassphraseCanary(newPass);
+      await saveVaultConfig(
+        userUid,
+        canary.canaryCiphertext,
+        canary.canarySalt,
+        canary.canaryIv,
+        vaultConfig?.driveFolderId || ''
+      );
+      await onSetPassphrase(newPass, canary);
+      setNewPass('');
+      setConfirmNewPass('');
+      setPassChangeMsg(
+        'Kata sandi brankas diperbarui untuk file berikutnya. Catatan: file lama tetap memakai kata sandi saat file tersebut diunggah.'
+      );
+    } catch (err) {
+      setPassChangeMsg(err instanceof Error ? err.message : 'Gagal memperbarui kata sandi.');
+    } finally {
+      setIsChangingPass(false);
+    }
+  };
+
+  const renderCategoryIcon = (file: VaultFileRecord) => {
+    if (file.entryKind === 'url') {
+      return <Globe className="w-4 h-4 text-emerald-500 shrink-0" />;
+    }
+    if (file.entryKind === 'html') {
+      return <FileCode2 className="w-4 h-4 text-amber-500 shrink-0" />;
+    }
+    if (file.entryKind === 'note') {
+      return <FileLock2 className="w-4 h-4 text-rose-500 shrink-0" />;
+    }
+    switch (file.category) {
+      case 'gambar':
+        return <ImageIcon className="w-4 h-4 text-blue-500 shrink-0" />;
+      case 'arsip':
+        return <FileArchive className="w-4 h-4 text-amber-500 shrink-0" />;
+      case 'media':
+        return <Film className="w-4 h-4 text-cyan-500 shrink-0" />;
+      default:
+        return <FileText className="w-4 h-4 text-slate-400 shrink-0" />;
+    }
+  };
+
+  const navItems: { id: ActiveSection; label: string; icon: React.ReactNode; show: boolean }[] = [
+    {
+      id: 'vault',
+      label: 'Kartu Berangkas',
+      icon: <FolderLock className="w-4 h-4" />,
+      show: true,
+    },
+    {
+      id: 'members',
+      label: 'Admin Anggota (ON/OFF)',
+      icon: <Users className="w-4 h-4" />,
+      show: isOwner,
+    },
+    {
+      id: 'security',
+      label: 'Kunci & Google Drive',
+      icon: <KeyRound className="w-4 h-4" />,
+      show: true,
+    },
+  ];
+
+  const activeMembersCount = members.filter((m) => m.enabled).length;
+  const pendingMembersCount = members.filter((m) => !m.enabled).length;
+
+  const isTextPreviewable = (file: VaultFileRecord) =>
+    file.entryKind === 'url' ||
+    file.entryKind === 'html' ||
+    file.entryKind === 'note' ||
+    file.mimeType === 'text/html' ||
+    file.mimeType === 'text/plain';
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col bg-white dark:bg-[#0E1420] border-r border-slate-200 dark:border-slate-800/80 shrink-0">
+        <div className="h-16 px-6 flex items-center justify-between border-b border-slate-200 dark:border-slate-800/80">
+          <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+            BrankasDrive
+          </span>
+        </div>
+
+        <nav className="flex-1 px-3 py-5 space-y-1">
+          {navItems
+            .filter((item) => item.show)
+            .map((item) => {
+              const active = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setSection(item.id);
+                    if (item.id === 'vault') setSelectedCardId(null);
+                  }}
+                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 truncate">
+                    {item.icon}
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {item.id === 'members' && pendingMembersCount > 0 && (
+                    <span className="font-mono text-xs text-amber-600 dark:text-amber-400 tabular-nums">
+                      {pendingMembersCount} OFF
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+          {/* Quick Card Shortcuts in Sidebar */}
+          <div className="pt-5 mt-5 border-t border-slate-200 dark:border-slate-800/80">
+            <p className="px-3.5 text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+              Kartu Menu
+            </p>
+            <div className="space-y-0.5">
+              {allMenuCards.map((card) => {
+                const active = section === 'vault' && selectedCardId === card.cardId;
+                const count = cardMetrics.get(card.cardId)?.count ?? 0;
+                return (
+                  <button
+                    key={card.cardId}
+                    type="button"
+                    onClick={() => {
+                      setSection('vault');
+                      setSelectedCardId(card.cardId);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-slate-800/40 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <span className="truncate">{card.name}</span>
+                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingCard(null);
+                  setCreateCardOpen(true);
+                }}
+                className="w-full flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/10 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tambah Kartu Baru</span>
+              </button>
+            </div>
+          </div>
+        </nav>
+
+        <div className="p-4 border-t border-slate-200 dark:border-slate-800/80 space-y-3">
+          <div className="text-xs">
+            <p className="font-medium text-slate-900 dark:text-slate-100 truncate">{userName}</p>
+            <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {userEmail}
+            </p>
+            <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mt-1">
+              {isOwner ? 'Admin Aplikasi' : 'Anggota Aktif'}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={onLogout}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Keluar Akun
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Sidebar Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-950/60"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative w-64 max-w-[80vw] bg-white dark:bg-[#0E1420] h-full border-r border-slate-200 dark:border-slate-800 flex flex-col z-10">
+            <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
+              <span className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                BrankasDrive
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Tutup menu"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+              {navItems
+                .filter((item) => item.show)
+                .map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setSection(item.id);
+                      if (item.id === 'vault') setSelectedCardId(null);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium cursor-pointer ${
+                      section === item.id
+                        ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+            </nav>
+            <div className="p-4 border-t border-slate-200 dark:border-slate-800">
+              <p className="text-xs font-medium text-slate-900 dark:text-white truncate">{userName}</p>
+              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mb-1">
+                {userEmail}
+              </p>
+              <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mb-3">
+                {isOwner ? 'Admin Aplikasi' : 'Anggota Aktif'}
+              </p>
+              <button
+                type="button"
+                onClick={onLogout}
+                className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Keluar Akun
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Bar with Colorful Translucent Glass + Grid Toggle + ChatGPT-style Settings Popup Button */}
+        <header className="h-16 vault-topbar-glass px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Buka navigasi"
+              className="lg:hidden p-2 rounded-xl text-white bg-white/15 border border-white/30 hover:bg-white/25 cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+
+            <div className="flex items-center gap-2 text-sm text-white/85 truncate">
+              <button
+                type="button"
+                onClick={() => {
+                  setSection('vault');
+                  setSelectedCardId(null);
+                }}
+                className="font-bold text-white hover:text-emerald-100 cursor-pointer whitespace-nowrap"
+              >
+                BrankasDrive
+              </button>
+              <span aria-hidden="true">/</span>
+              <span className="truncate font-medium text-white">
+                {section === 'vault'
+                  ? activeCard
+                    ? activeCard.name
+                    : 'Semua Kartu'
+                  : section === 'members'
+                  ? 'Admin Anggota'
+                  : 'Kunci & Drive'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Grid / List Layout Toggle Button at Top */}
+            {section === 'vault' && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeCard) {
+                    setFolderViewMode((m) => (m === 'grid' ? 'list' : 'grid'));
+                  } else {
+                    setLayoutMode((m) => (m === 'grid' ? 'list' : 'grid'));
+                  }
+                }}
+                title={
+                  (activeCard ? folderViewMode : layoutMode) === 'grid'
+                    ? 'Ubah ke tampilan daftar menurun'
+                    : 'Ubah ke tampilan grid ikon'
+                }
+                aria-label="Ubah tata letak grid atau daftar"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-white/15 border border-white/35 rounded-xl hover:bg-white/25 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {(activeCard ? folderViewMode : layoutMode) === 'grid' ? (
+                  <>
+                    <LayoutGrid className="w-4 h-4 text-white" />
+                    <span className="hidden sm:inline">Grid</span>
+                  </>
+                ) : (
+                  <>
+                    <List className="w-4 h-4 text-white" />
+                    <span className="hidden sm:inline">Daftar</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {/* ChatGPT-style Settings Popup Trigger Button */}
+            <button
+              type="button"
+              onClick={() => setSettingsPopupOpen(true)}
+              title="Pengaturan Aplikasi"
+              aria-label="Buka popup pengaturan"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-white/15 border border-white/35 rounded-xl hover:bg-white/25 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+              <SlidersHorizontal className="w-3.5 h-3.5 hidden sm:inline" />
+            </button>
+
+            {/* Compact 1-click Google Drive authorization when session token is not yet active */}
+            {!accessToken && (
+              <button
+                type="button"
+                onClick={() => void onRefreshDriveAuth()}
+                title="Hubungkan izin Google Drive untuk unggah otomatis dan unduh file"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-900 bg-amber-300 border-2 border-amber-600 rounded-xl hover:bg-amber-200 transition-colors cursor-pointer whitespace-nowrap shrink-0 vault-3d-preserve"
+              >
+                <HardDrive className="w-3.5 h-3.5" />
+                <span className="md:hidden">Drive</span>
+                <span className="hidden md:inline">Hubungkan Drive</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!passphrase) {
+                  setPassModalOpen(true);
+                } else {
+                  setUploadOpen(true);
+                }
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl vault-btn-save transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Upload className="w-4 h-4" />
+              <span className="hidden sm:inline">Unggah File</span>
+              <span className="sm:hidden">Unggah</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Body */}
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+          {/* Inline Passphrase Setup / Unlock Banner */}
+          {configLoaded && !passphrase && (
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <KeyRound className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
+                <div className="text-xs text-slate-700 dark:text-slate-300">
+                  <p className="font-semibold text-slate-900 dark:text-white">
+                    {vaultConfig
+                      ? 'Brankas Enkripsi Masih Terkunci'
+                      : 'Aktifkan Kata Sandi Enkripsi Brankas Anda'}
+                  </p>
+                  <p className="text-slate-600 dark:text-slate-400 mt-0.5">
+                    {vaultConfig
+                      ? 'Masukkan kata sandi brankas untuk mengaktifkan unggahan terenkripsi dan dekripsi unduhan.'
+                      : 'Buat kata sandi brankas (AES-256-GCM) sebelum mengunggah file pertama Anda ke Google Drive.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPassModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl vault-btn-save transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                {vaultConfig ? 'Buka Kunci Brankas' : 'Atur Kata Sandi Brankas'}
+              </button>
+            </div>
+          )}
+
+          {/* Inline Google Drive Connection Banner when Drive token is not yet active in this session */}
+          {!accessToken && (
+            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border-2 border-emerald-500/45 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <HardDrive className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+                <div className="text-xs text-slate-700 dark:text-slate-300">
+                  <p className="font-semibold text-slate-900 dark:text-white">
+                    Hubungkan Google Drive untuk Unggah Otomatis
+                  </p>
+                  <p className="text-slate-600 dark:text-slate-400 mt-0.5">
+                    Klik Hubungkan Drive sekali agar file yang Anda pilih langsung otomatis dikompresi, dienkripsi, dan masuk ke folder BrankasDrive Vault.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void onRefreshDriveAuth()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl vault-btn-save transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <HardDrive className="w-3.5 h-3.5" />
+                Hubungkan Google Drive
+              </button>
+            </div>
+          )}
+
+          {/* External Error Notice (e.g. initial passphrase mismatch or Drive OAuth issue) */}
+          {externalError && (
+            <div className="p-4 rounded-2xl border bg-red-50 dark:bg-red-500/10 border-red-200 dark:border-red-500/30 text-red-900 dark:text-red-200 flex items-start justify-between gap-4 text-sm">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 mt-0.5 shrink-0" />
+                <span>{externalError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onClearExternalError?.()}
+                aria-label="Tutup peringatan"
+                className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Status Feedback Banner */}
+          {statusNotice && (
+            <div
+              className={`p-4 rounded-2xl border flex items-start justify-between gap-4 text-sm ${
+                statusNotice.type === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-200'
+                  : 'bg-red-50 dark:bg-red-500/10 border-red-200 dark:border-red-500/30 text-red-900 dark:text-red-200'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {statusNotice.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 mt-0.5 shrink-0" />
+                )}
+                <span>{statusNotice.message}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStatusNotice(null)}
+                aria-label="Tutup notifikasi"
+                className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
+          {section === 'vault' && (
+            <div className="space-y-7">
+              {/* Top Stats Strip - 3D Solid Rendered Blocks */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 vault-3d-preserve">
+                <div className="bg-[#1D4ED8] text-white border border-blue-400/40 rounded-2xl p-5 shadow-[0_7px_0_#1E3A8A,0_14px_24px_-6px_rgba(29,78,216,0.38)]">
+                  <p className="text-xs font-medium text-blue-100">
+                    Total Item Brankas
+                  </p>
+                  <p className="font-display text-2xl font-bold text-white tabular-nums mt-1.5">
+                    {stats.count}
+                  </p>
+                  <p className="text-xs text-blue-100/85 mt-1">
+                    {allMenuCards.length} kartu aktif
+                  </p>
+                </div>
+
+                <div className="bg-[#334155] text-white border border-slate-400/30 rounded-2xl p-5 shadow-[0_7px_0_#0F172A,0_14px_24px_-6px_rgba(15,23,42,0.35)]">
+                  <p className="text-xs font-medium text-slate-200">
+                    Ukuran Data Asli
+                  </p>
+                  <p className="font-display text-2xl font-bold text-white font-mono tabular-nums mt-1.5">
+                    {formatBytes(stats.originalTotal)}
+                  </p>
+                  <p className="text-xs text-slate-300 mt-1">
+                    Sebelum kompresi
+                  </p>
+                </div>
+
+                <div className="bg-[#0E7490] text-white border border-cyan-300/35 rounded-2xl p-5 shadow-[0_7px_0_#164E63,0_14px_24px_-6px_rgba(14,116,144,0.38)]">
+                  <p className="text-xs font-medium text-cyan-100">
+                    Terpakai di Google Drive
+                  </p>
+                  <p className="font-display text-2xl font-bold text-white font-mono tabular-nums mt-1.5">
+                    {formatBytes(stats.storedTotal)}
+                  </p>
+                  <p className="text-xs text-cyan-100/85 mt-1 truncate">
+                    {driveQuota?.limit
+                      ? `Kuota: ${formatBytes(driveQuota.usage ?? 0)} / ${formatBytes(
+                          driveQuota.limit
+                        )}`
+                      : 'Kontainer .vlt terenkripsi'}
+                  </p>
+                </div>
+
+                <div className="bg-[#047857] text-white border border-emerald-300/35 rounded-2xl p-5 shadow-[0_7px_0_#064E3B,0_14px_24px_-6px_rgba(4,120,87,0.38)]">
+                  <p className="text-xs font-medium text-emerald-100">
+                    Efisiensi Kompresi
+                  </p>
+                  <p className="font-display text-2xl font-bold text-white font-mono tabular-nums mt-1.5">
+                    {stats.savingsPct}%
+                  </p>
+                  <p className="text-xs text-emerald-100/90 font-mono tabular-nums mt-1">
+                    Hemat {formatBytes(stats.savedBytes)} lossless
+                  </p>
+                </div>
+              </div>
+
+              {/* Either 3D Solid Menu Cards Overview OR Windows Explorer-style Selected Card Workspace */}
+              {!activeCard ? (
+                <>
+                  <section className="space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+                          Menu Kartu Berangkas
+                        </h1>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          Pilih kartu 3D untuk membuka ruang folder terkompresi dan terenkripsi di Google Drive.
+                        </p>
+                      </div>
+
+                      <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl self-start">
+                        <button
+                          type="button"
+                          onClick={() => setLayoutMode('grid')}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                            layoutMode === 'grid'
+                              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          <LayoutGrid className="w-3.5 h-3.5" />
+                          Berjajar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLayoutMode('list')}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                            layoutMode === 'list'
+                              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                          }`}
+                        >
+                          <List className="w-3.5 h-3.5" />
+                          Menurun
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 6 Solid 3D Menu Cards + Custom Cards */}
+                    <div
+                      className={`vault-3d-preserve ${
+                        layoutMode === 'grid'
+                          ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5'
+                          : 'grid grid-cols-1 gap-4'
+                      }`}
+                    >
+                      {allMenuCards.map((card, index) => {
+                        const metric = cardMetrics.get(card.cardId) || {
+                          count: 0,
+                          storedBytes: 0,
+                          originalBytes: 0,
+                        };
+                        const theme = SOLID_CARD_THEMES[card.color];
+                        const customObj = !card.isBuiltIn
+                          ? customCards.find((c) => c.cardId === card.cardId)
+                          : undefined;
+
+                        return (
+                          <div
+                            key={card.cardId}
+                            className={`group relative rounded-2xl text-white transition-all duration-150 ${
+                              theme.bg
+                            } ${theme.bgHover} ${theme.innerBorder} ${
+                              theme.baseShadow
+                            } hover:-translate-y-0.5 active:translate-y-1 ${
+                              layoutMode === 'list'
+                                ? 'p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4'
+                                : 'p-5 flex flex-col justify-between gap-5'
+                            }`}
+                          >
+                            {/* Top specular edge highlight for 3D depth */}
+                            <div className="pointer-events-none absolute inset-x-4 top-1 h-[2px] rounded-full bg-white/30" />
+
+                            <div
+                              onClick={() => setSelectedCardId(card.cardId)}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setSelectedCardId(card.cardId);
+                                }
+                              }}
+                              className={`cursor-pointer focus:outline-none ${
+                                layoutMode === 'list'
+                                  ? 'flex items-center gap-4 flex-1 min-w-0'
+                                  : 'space-y-4'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-3">
+                                <Card3DIcon
+                                  cardId={card.cardId}
+                                  icon={card.icon}
+                                  color={card.color}
+                                  size={layoutMode === 'list' ? 'md' : 'lg'}
+                                />
+
+                                {layoutMode === 'grid' && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-lg font-mono text-xs font-semibold text-white/90 tabular-nums ${theme.badgeBg}`}
+                                  >
+                                    {String(index + 1).padStart(2, '0')}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="min-w-0">
+                                <h2 className="font-display text-lg font-bold text-white truncate">
+                                  {card.name}
+                                </h2>
+                                <p className="text-xs text-white/85 leading-relaxed mt-1 line-clamp-2">
+                                  {card.description}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div
+                              className={`flex items-center justify-between gap-3 ${
+                                layoutMode === 'list'
+                                  ? 'sm:shrink-0 sm:border-l sm:border-white/20 sm:pl-4'
+                                  : 'pt-3 border-t border-white/20'
+                              }`}
+                            >
+                              <div className="text-xs text-white/90 font-mono tabular-nums flex items-center gap-2">
+                                <span>{metric.count} item</span>
+                                <span aria-hidden="true">·</span>
+                                <span>{formatBytes(metric.storedBytes)}</span>
+                              </div>
+
+                              <div className="flex items-center gap-1">
+                                {customObj && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingCard(customObj);
+                                        setCreateCardOpen(true);
+                                      }}
+                                      aria-label={`Ubah kartu ${card.name}`}
+                                      className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-black/20 cursor-pointer"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeleteCardTarget(customObj)}
+                                      aria-label={`Hapus kartu ${card.name}`}
+                                      className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-black/25 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedCardId(card.cardId)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-slate-900 bg-white hover:bg-slate-100 rounded-xl shadow-[0_2px_0_rgba(0,0,0,0.2)] cursor-pointer"
+                                >
+                                  <span>Buka</span>
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      {/* Card #6: Tambah Kartu Baru (Solid 3D Indigo Card) */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingCard(null);
+                          setCreateCardOpen(true);
+                        }}
+                        className={`group relative text-left rounded-2xl text-white transition-all duration-150 ${
+                          SOLID_CARD_THEMES.indigo.bg
+                        } ${SOLID_CARD_THEMES.indigo.bgHover} ${
+                          SOLID_CARD_THEMES.indigo.innerBorder
+                        } ${
+                          SOLID_CARD_THEMES.indigo.baseShadow
+                        } hover:-translate-y-0.5 active:translate-y-1 cursor-pointer ${
+                          layoutMode === 'list'
+                            ? 'p-4 flex items-center justify-between gap-4'
+                            : 'p-5 flex flex-col justify-between gap-5 min-h-[212px]'
+                        }`}
+                      >
+                        <div className="pointer-events-none absolute inset-x-4 top-1 h-[2px] rounded-full bg-white/30" />
+
+                        <div
+                          className={
+                            layoutMode === 'list'
+                              ? 'flex items-center gap-4'
+                              : 'space-y-4'
+                          }
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <Card3DIcon
+                              cardId="tambah_kartu"
+                              icon="add"
+                              color="indigo"
+                              size={layoutMode === 'list' ? 'md' : 'lg'}
+                            />
+                            {layoutMode === 'grid' && (
+                              <span
+                                className={`px-2 py-0.5 rounded-lg font-mono text-xs font-semibold text-white/90 tabular-nums ${SOLID_CARD_THEMES.indigo.badgeBg}`}
+                              >
+                                + BARU
+                              </span>
+                            )}
+                          </div>
+                          <div>
+                            <h2 className="font-display text-lg font-bold text-white">
+                              Tambah Kartu Baru
+                            </h2>
+                            <p className="text-xs text-white/85 leading-relaxed mt-1">
+                              Beri nama dan buat kartu penyimpanan khusus sesuai kebutuhan Anda sendiri.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div
+                          className={
+                            layoutMode === 'list'
+                              ? 'shrink-0'
+                              : 'pt-3 border-t border-white/20 flex items-center justify-between'
+                          }
+                        >
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white text-slate-900 text-xs font-bold shadow-[0_2px_0_rgba(0,0,0,0.2)]">
+                            <Plus className="w-3.5 h-3.5" />
+                            Buat Kartu Kustom
+                          </span>
+                        </div>
+                      </button>
+                    </div>
+                  </section>
+
+                  {/* Overview Recent Vault Items Table */}
+                  <section className="space-y-4">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                      <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+                        {(
+                          [
+                            { id: 'semua', label: 'Semua' },
+                            { id: 'dokumen', label: 'Dokumen' },
+                            { id: 'gambar', label: 'Gambar' },
+                            { id: 'arsip', label: 'Arsip' },
+                            { id: 'media', label: 'Media' },
+                            { id: 'lainnya', label: 'Lainnya' },
+                          ] as const
+                        ).map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setCategoryFilter(tab.id)}
+                            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                              categoryFilter === tab.id
+                                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="relative w-full md:w-72">
+                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="search"
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          placeholder="Cari nama item atau hash..."
+                          className="w-full pl-9 pr-3.5 py-2 text-sm bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+                      {filesLoading ? (
+                        <div className="p-6 space-y-3">
+                          {[1, 2, 3].map((row) => (
+                            <div
+                              key={row}
+                              className="h-11 bg-slate-100 dark:bg-slate-800/60 rounded-xl animate-pulse"
+                            />
+                          ))}
+                        </div>
+                      ) : filteredFiles.length === 0 ? (
+                        <div className="py-12 px-6 text-center max-w-md mx-auto">
+                          <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400 mx-auto mb-4">
+                            <FolderLock className="w-5 h-5" />
+                          </div>
+                          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white mb-1">
+                            {files.length === 0
+                              ? 'Brankas Anda Masih Kosong'
+                              : 'Tidak Ada File yang Cocok'}
+                          </h2>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mb-5">
+                            Semua file &amp; data akan dikompresi lossless, dienkripsi AES-256-GCM,
+                            lalu disimpan ke Google Drive.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!passphrase) setPassModalOpen(true);
+                              else setUploadOpen(true);
+                            }}
+                            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl vault-btn-save cursor-pointer"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            Unggah File
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse">
+                            <thead>
+                              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-xs font-medium text-slate-500 dark:text-slate-400">
+                                <th className="py-3 px-4">Nama Item</th>
+                                <th className="py-3 px-4">Kartu</th>
+                                <th className="py-3 px-4 text-right">Asli</th>
+                                <th className="py-3 px-4 text-right">Di Drive</th>
+                                <th className="py-3 px-4 text-right">Hemat</th>
+                                <th className="py-3 px-4 text-right">Aksi</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+                              {filteredFiles.map((file) => {
+                                const savings = calcSavingsPercent(
+                                  file.originalSize,
+                                  file.encryptedSize
+                                );
+                                const isBusy = downloadingId === file.fileId;
+                                const resolvedCardId =
+                                  file.cardId || inferCardIdFromFile(file.originalName, file.mimeType);
+                                const cardLabel =
+                                  allMenuCards.find((c) => c.cardId === resolvedCardId)?.name ||
+                                  'Data Pribadi';
+
+                                return (
+                                  <tr
+                                    key={file.fileId}
+                                    onPointerDown={() => {
+                                      if (overviewPressTimerRef.current !== null) {
+                                        window.clearTimeout(overviewPressTimerRef.current);
+                                      }
+                                      overviewPressTimerRef.current = window.setTimeout(() => {
+                                        setLongPressTarget(file);
+                                        overviewPressTimerRef.current = null;
+                                      }, 450);
+                                    }}
+                                    onPointerUp={() => {
+                                      if (overviewPressTimerRef.current !== null) {
+                                        window.clearTimeout(overviewPressTimerRef.current);
+                                        overviewPressTimerRef.current = null;
+                                      }
+                                    }}
+                                    onPointerLeave={() => {
+                                      if (overviewPressTimerRef.current !== null) {
+                                        window.clearTimeout(overviewPressTimerRef.current);
+                                        overviewPressTimerRef.current = null;
+                                      }
+                                    }}
+                                    onContextMenu={(e) => {
+                                      e.preventDefault();
+                                      setLongPressTarget(file);
+                                    }}
+                                    className="hover:bg-slate-50/90 dark:hover:bg-slate-800/40 transition-colors select-none"
+                                  >
+                                    <td className="py-3 px-4 max-w-xs">
+                                      <div className="flex items-start gap-2.5">
+                                        <div className="mt-0.5">{renderCategoryIcon(file)}</div>
+                                        <div className="min-w-0">
+                                          <button
+                                            type="button"
+                                            onClick={() => setSelectedFile(file)}
+                                            className="font-medium text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 truncate block max-w-full text-left cursor-pointer"
+                                          >
+                                            {file.originalName}
+                                          </button>
+                                          <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                            <span>{formatTimestampID(file.createdAt)}</span>
+                                            <span aria-hidden="true">·</span>
+                                            <span className="font-mono">{file.encryptionAlgo}</span>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    </td>
+                                    <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                                      {cardLabel}
+                                    </td>
+                                    <td className="py-3 px-4 text-right font-mono text-xs text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">
+                                      {formatBytes(file.originalSize)}
+                                    </td>
+                                    <td className="py-3 px-4 text-right font-mono text-xs text-slate-900 dark:text-white font-medium tabular-nums whitespace-nowrap">
+                                      {formatBytes(file.encryptedSize)}
+                                    </td>
+                                    <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                                      {savings > 0 ? (
+                                        <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                                          -{savings}%
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-400">0%</span>
+                                      )}
+                                    </td>
+                                    <td
+                                      className="py-3 px-4 text-right whitespace-nowrap"
+                                      onPointerDown={(e) => e.stopPropagation()}
+                                    >
+                                      <div className="inline-flex items-center gap-1">
+                                        {isTextPreviewable(file) && (
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleViewDecryptedText(file)}
+                                            disabled={isBusy}
+                                            title="Dekripsi dan lihat isi"
+                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-500/25 transition-colors cursor-pointer disabled:opacity-50"
+                                          >
+                                            <Eye className="w-3.5 h-3.5" />
+                                            <span>Buka</span>
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleDownloadFile(file)}
+                                          disabled={isBusy}
+                                          title="Dekripsi, dekompresi, dan unduh file asli"
+                                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-500/15 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-500/25 transition-colors cursor-pointer disabled:opacity-50"
+                                        >
+                                          <Download className="w-3.5 h-3.5" />
+                                          <span>{isBusy ? 'Proses...' : 'Unduh'}</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setSelectedFile(file)}
+                                          aria-label={`Detail ${file.originalName}`}
+                                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                                        >
+                                          <Info className="w-4 h-4" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setLongPressTarget(file)}
+                                          aria-label={`Menu aksi ${file.originalName}`}
+                                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                                        >
+                                          <MoreVertical className="w-4 h-4" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setDeleteTarget(file)}
+                                          aria-label={`Hapus ${file.originalName}`}
+                                          className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
+                                        >
+                                          <Trash2 className="w-4 h-4" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                </>
+              ) : (
+                <CardFolderWorkspace
+                  activeCard={activeCard}
+                  files={filteredFiles}
+                  filesLoading={filesLoading}
+                  folderViewMode={folderViewMode}
+                  onChangeFolderViewMode={setFolderViewMode}
+                  categoryFilter={categoryFilter}
+                  onChangeCategoryFilter={setCategoryFilter}
+                  searchQuery={searchQuery}
+                  onChangeSearchQuery={setSearchQuery}
+                  downloadingId={downloadingId}
+                  onBack={() => setSelectedCardId(null)}
+                  onOpenQuickEntry={() => {
+                    if (!passphrase) setPassModalOpen(true);
+                    else setQuickEntryOpen(true);
+                  }}
+                  onOpenUpload={() => {
+                    if (!passphrase) setPassModalOpen(true);
+                    else setUploadOpen(true);
+                  }}
+                  onOpenDetails={(file) => setSelectedFile(file)}
+                  onOpenTextViewer={(file) => void handleViewDecryptedText(file)}
+                  onDownload={(file) => void handleDownloadFile(file)}
+                  onDelete={(file) => setDeleteTarget(file)}
+                  onLongPressFile={(file) => setLongPressTarget(file)}
+                  isTextPreviewable={isTextPreviewable}
+                />
+              )}
+            </div>
+          )}
+
+          {section === 'members' && isOwner && (
+            <OwnerAccessPanel
+              ownerUid={userUid}
+              members={members}
+              invites={invites}
+            />
+          )}
+
+          {section === 'security' && (
+            <div className="space-y-6 max-w-3xl">
+              <div className="pb-5 border-b border-slate-200 dark:border-slate-800">
+                <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+                  Kunci Brankas &amp; Integrasi Google Drive
+                </h1>
+                <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                  Kelola kata sandi enkripsi AES-256-GCM lokal dan status koneksi Google Drive Anda.
+                </p>
+              </div>
+
+              <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                      Status Kunci Enkripsi Sesi
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                      {passphrase
+                        ? 'Brankas terbuka di memori sesi browser ini. Anda dapat mengunci kembali kapan saja.'
+                        : 'Brankas terkunci. Buka kunci untuk mengunggah atau mendekripsi file.'}
+                    </p>
+                  </div>
+                  {passphrase ? (
+                    <button
+                      type="button"
+                      onClick={onLockVault}
+                      className="px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap"
+                    >
+                      Kunci Sekarang
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setPassModalOpen(true)}
+                      className="px-3.5 py-2 text-xs font-bold rounded-xl vault-btn-save cursor-pointer whitespace-nowrap"
+                    >
+                      Buka Brankas
+                    </button>
+                  )}
+                </div>
+
+                {vaultConfig && (
+                  <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
+                    <form onSubmit={handleUpdatePassphrase} className="space-y-3">
+                      <h3 className="text-sm font-medium text-slate-900 dark:text-white">
+                        Perbarui Kata Sandi Brankas (Untuk Unggahan Baru)
+                      </h3>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <input
+                          type="password"
+                          value={newPass}
+                          onChange={(e) => setNewPass(e.target.value)}
+                          placeholder="Kata sandi baru (min. 8 karakter)"
+                          className="px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                        <input
+                          type="password"
+                          value={confirmNewPass}
+                          onChange={(e) => setConfirmNewPass(e.target.value)}
+                          placeholder="Ulangi kata sandi baru"
+                          className="px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={isChangingPass}
+                        className="px-4 py-2 text-xs font-bold rounded-xl vault-btn-save cursor-pointer disabled:opacity-50"
+                      >
+                        {isChangingPass ? 'Menyimpan...' : 'Simpan Kata Sandi Baru'}
+                      </button>
+                      {passChangeMsg && (
+                        <p className="text-xs text-slate-700 dark:text-slate-300">{passChangeMsg}</p>
+                      )}
+                    </form>
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-3">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  Koneksi Google Drive
+                </h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                  File terenkripsi disimpan di folder khusus{' '}
+                  <span className="font-mono text-slate-900 dark:text-slate-200">
+                    BrankasDrive Vault
+                  </span>{' '}
+                  di Google Drive akun{' '}
+                  <span className="font-mono text-slate-900 dark:text-slate-200">{userEmail}</span>.
+                </p>
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
+                  <span className="text-slate-600 dark:text-slate-400">
+                    Status Sesi Drive:{' '}
+                    <strong
+                      className={
+                        accessToken
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }
+                    >
+                      {accessToken ? 'Terhubung' : 'Perlu Hubungkan Ulang'}
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void onRefreshDriveAuth()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Segarkan Izin Drive
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* ChatGPT-style Settings Popup */}
+      <ChatGPTSettingsPopup
+        open={settingsPopupOpen}
+        userEmail={userEmail}
+        userName={userName}
+        isAdmin={isOwner}
+        memberCount={members.length}
+        activeMemberCount={activeMembersCount}
+        layoutMode={layoutMode}
+        themeMode={themeMode}
+        passphraseUnlocked={Boolean(passphrase)}
+        driveConnected={Boolean(accessToken)}
+        driveQuota={driveQuota}
+        onChangeLayout={setLayoutMode}
+        onChangeTheme={onChangeTheme}
+        onOpenMembersPanel={() => setSection('members')}
+        onOpenSecurityPanel={() => setSection('security')}
+        onToggleLockVault={() => {
+          if (passphrase) onLockVault();
+          else setPassModalOpen(true);
+        }}
+        onRefreshDrive={() => void onRefreshDriveAuth()}
+        onLogout={onLogout}
+        onClose={() => setSettingsPopupOpen(false)}
+      />
+
+      {/* Create / Edit Custom Card Modal */}
+      <CreateCardModal
+        open={createCardOpen}
+        ownerUid={userUid}
+        editingCard={editingCard}
+        onClose={() => {
+          setCreateCardOpen(false);
+          setEditingCard(null);
+        }}
+      />
+
+      {/* Quick Encrypted Entry Modal (URL / HTML / Data Pribadi) */}
+      <QuickVaultEntryModal
+        open={quickEntryOpen}
+        cardId={activeCard?.cardId || 'data_pribadi'}
+        cardName={activeCard?.name || 'Data Pribadi'}
+        defaultKind={
+          activeCard?.cardId === 'url'
+            ? 'url'
+            : activeCard?.cardId === 'html'
+            ? 'html'
+            : 'note'
+        }
+        ownerUid={userUid}
+        ownerEmail={userEmail}
+        passphrase={passphrase}
+        accessToken={accessToken}
+        cachedFolderId={vaultConfig?.driveFolderId || ''}
+        onFolderResolved={onFolderResolved}
+        onRequestUnlock={() => {
+          setQuickEntryOpen(false);
+          setPassModalOpen(true);
+        }}
+        onRequestDriveAuth={onRefreshDriveAuth}
+        driveError={externalError}
+        onClearDriveError={onClearExternalError}
+        onClose={() => setQuickEntryOpen(false)}
+      />
+
+      {/* File Upload Modal */}
+      <UploadPipelineModal
+        open={uploadOpen}
+        targetCardId={activeCard?.cardId || null}
+        targetCardName={activeCard?.name}
+        ownerUid={userUid}
+        ownerEmail={userEmail}
+        passphrase={passphrase}
+        accessToken={accessToken}
+        cachedFolderId={vaultConfig?.driveFolderId || ''}
+        onFolderResolved={onFolderResolved}
+        onRequestUnlock={() => {
+          setUploadOpen(false);
+          setPassModalOpen(true);
+        }}
+        onRequestDriveAuth={onRefreshDriveAuth}
+        driveError={externalError}
+        onClearDriveError={onClearExternalError}
+        onClose={() => setUploadOpen(false)}
+      />
+
+      {passModalOpen && (
+        <VaultPassphraseModal
+          existingConfig={vaultConfig}
+          closable={true}
+          onUnlocked={async (pass, canary) => {
+            await onSetPassphrase(pass, canary);
+            setPassModalOpen(false);
+          }}
+          onCancel={() => setPassModalOpen(false)}
+        />
+      )}
+
+      <DecryptedContentModal
+        data={decryptedViewer}
+        onClose={() => setDecryptedViewer(null)}
+        onDownloadRaw={(file) => void handleDownloadFile(file)}
+      />
+
+      <FileDetailsDrawer
+        file={selectedFile}
+        customCards={customCards}
+        onClose={() => setSelectedFile(null)}
+        onDownload={(file) => void handleDownloadFile(file)}
+        onRequestDelete={(file) => setDeleteTarget(file)}
+      />
+
+      <FileLongPressModal
+        file={longPressTarget}
+        busyAction={longPressAction}
+        onDownload={(file) => void handleDownloadFile(file)}
+        onCopy={(file) => void handleCopyFile(file)}
+        onShare={(file) => void handleShareFile(file)}
+        onDelete={(file) => setDeleteTarget(file)}
+        onClose={() => {
+          if (!longPressAction) setLongPressTarget(null);
+        }}
+      />
+
+      <ConfirmActionModal
+        open={Boolean(deleteTarget)}
+        title="Hapus File dari Google Drive?"
+        description={
+          deleteTarget
+            ? `File "${deleteTarget.originalName}" (${deleteTarget.driveFileName}) akan dihapus permanen dari Google Drive dan indeks BrankasDrive. Tindakan ini tidak dapat dibatalkan.`
+            : ''
+        }
+        confirmLabel="Hapus Permanen"
+        isBusy={isDeleting}
+        onConfirm={() => void handleConfirmDeleteFile()}
+        onCancel={() => setDeleteTarget(null)}
+      />
+
+      <ConfirmActionModal
+        open={Boolean(deleteCardTarget)}
+        title="Hapus Kartu Brankas?"
+        description={
+          deleteCardTarget
+            ? `Kartu "${deleteCardTarget.name}" akan dihapus dari menu. File yang sudah tersimpan di Google Drive tidak akan terhapus dan tetap dapat ditemukan di pencarian semua file.`
+            : ''
+        }
+        confirmLabel="Hapus Kartu"
+        isBusy={isDeletingCard}
+        onConfirm={() => void handleConfirmDeleteCard()}
+        onCancel={() => setDeleteCardTarget(null)}
+      />
+    </div>
+  );
+};

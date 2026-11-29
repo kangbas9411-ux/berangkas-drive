@@ -1,0 +1,389 @@
+import React, { useEffect, useState } from 'react';
+import { Code2, FileLock2, Globe, Loader2, X } from 'lucide-react';
+import {
+  compressLossless,
+  computeSha256Hex,
+  encryptVaultContainer,
+} from '../lib/cryptoVault';
+import {
+  DriveAuthExpiredError,
+  ensureVaultFolder,
+  uploadEncryptedBlobToDrive,
+} from '../lib/driveClient';
+import { createVaultFileRecord } from '../lib/vaultFirestore';
+import { EntryKind, generateSafeId, VAULT_LIMITS } from '../types/vault';
+
+interface QuickVaultEntryModalProps {
+  open: boolean;
+  cardId: string;
+  cardName: string;
+  defaultKind: 'url' | 'html' | 'note';
+  ownerUid: string;
+  ownerEmail: string;
+  passphrase: string | null;
+  accessToken: string | null;
+  cachedFolderId: string;
+  onFolderResolved: (folderId: string) => void;
+  onRequestUnlock: () => void;
+  onRequestDriveAuth: () => Promise<string | null>;
+  driveError?: string | null;
+  onClearDriveError?: () => void;
+  onClose: () => void;
+}
+
+export const QuickVaultEntryModal: React.FC<QuickVaultEntryModalProps> = ({
+  open,
+  cardId,
+  cardName,
+  defaultKind,
+  ownerUid,
+  ownerEmail,
+  passphrase,
+  accessToken,
+  cachedFolderId,
+  onFolderResolved,
+  onRequestUnlock,
+  onRequestDriveAuth,
+  driveError,
+  onClearDriveError,
+  onClose,
+}) => {
+  const [kind, setKind] = useState<'url' | 'html' | 'note'>(defaultKind);
+  const [title, setTitle] = useState('');
+  const [urlValue, setUrlValue] = useState('https://');
+  const [bodyValue, setBodyValue] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setKind(defaultKind);
+      setTitle('');
+      setUrlValue('https://');
+      setBodyValue('');
+      setError(null);
+    }
+  }, [open, defaultKind]);
+
+  if (!open) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
+    if (!passphrase) {
+      onRequestUnlock();
+      return;
+    }
+
+    if (!title.trim()) {
+      setError('Judul item wajib diisi.');
+      return;
+    }
+
+    if (kind === 'url') {
+      try {
+        const parsed = new URL(urlValue.trim());
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          setError('URL harus diawali dengan https:// atau http://');
+          return;
+        }
+      } catch {
+        setError('Format URL tidak valid.');
+        return;
+      }
+    } else if (!bodyValue.trim()) {
+      setError(kind === 'html' ? 'Kode HTML tidak boleh kosong.' : 'Isi catatan rahasia tidak boleh kosong.');
+      return;
+    }
+
+    let token = accessToken;
+    if (!token) {
+      onClearDriveError?.();
+      token = await onRequestDriveAuth();
+      if (!token) {
+        setError(
+          driveError || 'Izin akses Google Drive diperlukan untuk menyimpan data terenkripsi.'
+        );
+        return;
+      }
+    }
+
+    setIsSaving(true);
+    try {
+      let folderId: string;
+      try {
+        folderId = await ensureVaultFolder(token, cachedFolderId || undefined);
+      } catch (err) {
+        if (err instanceof DriveAuthExpiredError) {
+          const refreshed = await onRequestDriveAuth();
+          if (!refreshed) throw err;
+          token = refreshed;
+          folderId = await ensureVaultFolder(token, cachedFolderId || undefined);
+        } else {
+          throw err;
+        }
+      }
+      if (folderId && folderId !== cachedFolderId) {
+        onFolderResolved(folderId);
+      }
+
+      const encoder = new TextEncoder();
+      let rawText: string;
+      let fileName: string;
+      let mimeType: string;
+      let entryKind: EntryKind = kind;
+
+      if (kind === 'url') {
+        rawText = JSON.stringify(
+          {
+            kind: 'url',
+            title: title.trim(),
+            url: urlValue.trim(),
+            note: bodyValue.trim(),
+          },
+          null,
+          2
+        );
+        fileName = `${title.trim().replace(/[^a-zA-Z0-9_\-. ]/g, '_')}.url.json`.slice(
+          0,
+          VAULT_LIMITS.maxFileNameLength
+        );
+        mimeType = 'application/json';
+      } else if (kind === 'html') {
+        rawText = bodyValue;
+        fileName = (title.trim().toLowerCase().endsWith('.html')
+          ? title.trim()
+          : `${title.trim()}.html`
+        ).slice(0, VAULT_LIMITS.maxFileNameLength);
+        mimeType = 'text/html';
+      } else {
+        rawText = bodyValue;
+        fileName = (title.trim().toLowerCase().endsWith('.txt')
+          ? title.trim()
+          : `${title.trim()}.txt`
+        ).slice(0, VAULT_LIMITS.maxFileNameLength);
+        mimeType = 'text/plain';
+      }
+
+      const originalBytes = encoder.encode(rawText);
+      const sha256 = await computeSha256Hex(originalBytes);
+      const { payload: compressedPayload, algo } = compressLossless(originalBytes);
+      const encryptedContainer = await encryptVaultContainer(compressedPayload, algo, passphrase);
+
+      const fileId = generateSafeId('vlt');
+      const driveFileName = `${fileId}.vlt`;
+
+      let uploaded;
+      try {
+        uploaded = await uploadEncryptedBlobToDrive(
+          token,
+          folderId,
+          driveFileName,
+          encryptedContainer
+        );
+      } catch (err) {
+        if (err instanceof DriveAuthExpiredError) {
+          const refreshed = await onRequestDriveAuth();
+          if (!refreshed) throw err;
+          token = refreshed;
+          uploaded = await uploadEncryptedBlobToDrive(
+            token,
+            folderId,
+            driveFileName,
+            encryptedContainer
+          );
+        } else {
+          throw err;
+        }
+      }
+
+      await createVaultFileRecord({
+        fileId,
+        ownerUid,
+        ownerEmail,
+        cardId,
+        entryKind,
+        driveFileId: uploaded.id,
+        driveFileName: uploaded.name || driveFileName,
+        driveFolderId: folderId,
+        originalName: fileName,
+        mimeType,
+        category: 'dokumen',
+        originalSize: originalBytes.byteLength,
+        compressedSize: compressedPayload.byteLength,
+        encryptedSize: encryptedContainer.byteLength,
+        compressionAlgo: algo,
+        encryptionAlgo: 'AES-256-GCM',
+        sha256,
+      });
+
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal menyimpan data terenkripsi.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-emerald-950/55 backdrop-blur-xs p-3 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-[360px] sm:max-w-md max-h-[88vh] flex flex-col vault-popup-green rounded-2xl shadow-2xl overflow-hidden"
+      >
+        <div className="px-4 py-3 border-b vault-popup-green-bar flex items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0">
+            <h2 className="font-display text-base font-bold text-slate-900 truncate">
+              Simpan Data · {cardName}
+            </h2>
+            <p className="text-[11px] text-emerald-900/80 mt-0.5">
+              Dikompresi lossless &amp; dienkripsi AES-256-GCM ke Google Drive.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isSaving}
+            aria-label="Tutup"
+            className="p-1.5 rounded-lg text-slate-700 hover:text-slate-900 hover:bg-white/60 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 overflow-y-auto flex-1 space-y-3">
+          <div className="inline-flex items-center gap-1 p-1 bg-white/75 border border-emerald-500/35 rounded-xl">
+            {(
+              [
+                { id: 'url', label: 'URL', icon: <Globe className="w-3.5 h-3.5" /> },
+                { id: 'html', label: 'HTML', icon: <Code2 className="w-3.5 h-3.5" /> },
+                { id: 'note', label: 'Data Pribadi', icon: <FileLock2 className="w-3.5 h-3.5" /> },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setKind(tab.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  kind === tab.id
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-700 hover:text-slate-900'
+                }`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+              </button>
+            ))}
+          </div>
+
+          <div>
+            <label
+              htmlFor="entry-title"
+              className="block text-xs font-semibold text-slate-800 mb-1"
+            >
+              {kind === 'url' ? 'Nama Tautan' : kind === 'html' ? 'Nama Dokumen HTML' : 'Judul Data Pribadi'}
+            </label>
+            <input
+              id="entry-title"
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={
+                kind === 'url'
+                  ? 'Misal: Portal Server Produksi'
+                  : kind === 'html'
+                  ? 'Misal: landing_backup.html'
+                  : 'Misal: Catatan PIN & Pemulihan'
+              }
+              className="w-full px-3 py-2 text-sm bg-white/95 border border-emerald-600/40 text-slate-900 placeholder:text-slate-400 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
+            />
+          </div>
+
+          {kind === 'url' && (
+            <div>
+              <label
+                htmlFor="entry-url"
+                className="block text-xs font-semibold text-slate-800 mb-1"
+              >
+                Alamat URL
+              </label>
+              <input
+                id="entry-url"
+                type="url"
+                required
+                value={urlValue}
+                onChange={(e) => setUrlValue(e.target.value)}
+                placeholder="https://contoh.com/rahasia"
+                className="w-full px-3 py-2 text-sm font-mono bg-white/95 border border-emerald-600/40 text-slate-900 placeholder:text-slate-400 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+            </div>
+          )}
+
+          <div>
+            <label
+              htmlFor="entry-body"
+              className="block text-xs font-semibold text-slate-800 mb-1"
+            >
+              {kind === 'url'
+                ? 'Catatan Rahasia (opsional)'
+                : kind === 'html'
+                ? 'Kode HTML'
+                : 'Isi Data Pribadi'}
+            </label>
+            <textarea
+              id="entry-body"
+              rows={kind === 'url' ? 2 : 5}
+              value={bodyValue}
+              onChange={(e) => setBodyValue(e.target.value)}
+              placeholder={
+                kind === 'url'
+                  ? 'Tambahkan keterangan atau catatan akses...'
+                  : kind === 'html'
+                  ? '<!doctype html>\n<html>...</html>'
+                  : 'Tulis data pribadi, nomor identitas, atau catatan sensitif di sini...'
+              }
+              className={`w-full px-3 py-2 text-sm bg-white/95 border border-emerald-600/40 text-slate-900 placeholder:text-slate-400 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 ${
+                kind === 'html' ? 'font-mono text-xs' : ''
+              }`}
+            />
+          </div>
+
+          {(error || (!accessToken && driveError)) && (
+            <div className="p-2.5 rounded-xl bg-red-50 border border-red-300 text-xs text-red-800 font-medium">
+              {error || driveError}
+            </div>
+          )}
+        </div>
+
+        <div className="px-4 py-3 border-t vault-popup-green-bar grid grid-cols-2 gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={isSaving}
+            className="w-full px-3 py-2 text-xs sm:text-sm font-semibold rounded-xl vault-btn-secondary cursor-pointer"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            disabled={isSaving}
+            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs sm:text-sm font-bold rounded-xl vault-btn-save transition-colors cursor-pointer disabled:opacity-50"
+          >
+            {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
+            {isSaving
+              ? 'Menyimpan...'
+              : accessToken
+              ? 'Simpan'
+              : 'Hubungkan & Simpan'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
