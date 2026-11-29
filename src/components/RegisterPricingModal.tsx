@@ -5,8 +5,9 @@ import { OWNER_EMAIL } from '../types/vault';
 interface RegisterPricingModalProps {
   open: boolean;
   onClose: () => void;
-  onProceedGoogleSignIn?: () => void;
+  onProceedGoogleSignIn?: () => Promise<void> | void;
   isSigningIn?: boolean;
+  authError?: string | null;
   registeredEmail?: string;
 }
 
@@ -17,6 +18,7 @@ export const RegisterPricingModal: React.FC<RegisterPricingModalProps> = ({
   onClose,
   onProceedGoogleSignIn,
   isSigningIn = false,
+  authError = null,
   registeredEmail,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -121,6 +123,12 @@ export const RegisterPricingModal: React.FC<RegisterPricingModalProps> = ({
               </p>
             </div>
           </div>
+
+          {authError && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-xs text-red-800 font-medium">
+              {authError}
+            </div>
+          )}
         </div>
 
         {/* Pinned Footer */}
@@ -146,11 +154,11 @@ export const RegisterPricingModal: React.FC<RegisterPricingModalProps> = ({
           ) : (
             <button
               type="button"
-              onClick={() => onProceedGoogleSignIn?.()}
+              onClick={() => void onProceedGoogleSignIn?.()}
               disabled={isSigningIn}
               className="w-full px-3 py-2 text-xs sm:text-sm font-bold rounded-xl vault-btn-save cursor-pointer disabled:opacity-60 whitespace-nowrap"
             >
-              {isSigningIn ? 'Memproses...' : 'Daftar Sekarang'}
+              {isSigningIn ? 'Menunggu Google...' : 'Daftar Sekarang'}
             </button>
           )}
         </div>

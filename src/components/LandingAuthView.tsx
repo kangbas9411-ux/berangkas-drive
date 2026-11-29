@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Eye, EyeOff, KeyRound, LockKeyhole, UserPlus } from 'lucide-react';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { RegisterPricingModal } from './RegisterPricingModal';
 
 interface LandingAuthViewProps {
-  onSignIn: (initialPassphrase?: string) => void;
+  onSignIn: (initialPassphrase?: string) => Promise<boolean>;
   isSigningIn: boolean;
   authError: string | null;
 }
@@ -21,16 +21,25 @@ export const LandingAuthView: React.FC<LandingAuthViewProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [registerOpen, setRegisterOpen] = useState(false);
+  const clickGuardRef = useRef(false);
 
-  const handleSubmit = (e?: React.FormEvent) => {
+  const handleSubmit = async (e?: React.FormEvent): Promise<boolean> => {
     e?.preventDefault();
+    if (isSigningIn || clickGuardRef.current) {
+      return false;
+    }
     setLocalError(null);
     const trimmed = vaultPassword;
     if (trimmed.length > 0 && trimmed.length < 8) {
       setLocalError('Kata sandi brankas minimal 8 karakter (atau kosongkan untuk diatur nanti).');
-      return;
+      return false;
     }
-    onSignIn(trimmed.length >= 8 ? trimmed : undefined);
+    clickGuardRef.current = true;
+    try {
+      return await onSignIn(trimmed.length >= 8 ? trimmed : undefined);
+    } finally {
+      clickGuardRef.current = false;
+    }
   };
 
   return (
@@ -282,11 +291,16 @@ export const LandingAuthView: React.FC<LandingAuthViewProps> = ({
 
       <RegisterPricingModal
         open={registerOpen}
-        onClose={() => setRegisterOpen(false)}
+        onClose={() => {
+          if (!isSigningIn) setRegisterOpen(false);
+        }}
         isSigningIn={isSigningIn}
-        onProceedGoogleSignIn={() => {
-          setRegisterOpen(false);
-          handleSubmit();
+        authError={localError || authError}
+        onProceedGoogleSignIn={async () => {
+          const ok = await handleSubmit();
+          if (ok) {
+            setRegisterOpen(false);
+          }
         }}
       />
     </div>

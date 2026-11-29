@@ -14,7 +14,10 @@ export const GoogleSignInButton: React.FC<GoogleSignInButtonProps> = ({
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
       disabled={disabled}
       className="gsi-material-button"
     >

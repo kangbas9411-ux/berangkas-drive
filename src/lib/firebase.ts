@@ -67,6 +67,8 @@ function createGoogleDriveProvider(loginHint?: string) {
 // Strict in-memory token cache (never stored in localStorage/sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+let activeSignInPromise: Promise<{ user: User; accessToken: string | null }> | null = null;
+let activeDriveAuthPromise: Promise<string> | null = null;
 
 export function getCachedAccessToken(): string | null {
   return cachedAccessToken;
@@ -77,14 +79,13 @@ export function initAuth(
   onAuthFailure?: () => void
 ) {
   return onAuthStateChanged(auth, (user: User | null) => {
+    // Prevent onAuthStateChanged from resetting/closing the login flow while signInWithPopup is active
+    if (isSigningIn || activeSignInPromise) {
+      return;
+    }
+
     if (user) {
-      if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        // User has a Firebase session (e.g., page reload) but no in-memory Drive OAuth token yet.
-        // Surface the authenticated user so member status can load, and connect Drive token on demand.
-        onAuthSuccess?.(user, null);
-      }
+      onAuthSuccess?.(user, cachedAccessToken);
     } else {
       cachedAccessToken = null;
       onAuthFailure?.();
@@ -95,46 +96,67 @@ export function initAuth(
 export async function googleSignIn(
   loginHint?: string
 ): Promise<{ user: User; accessToken: string | null }> {
+  // Ensure only 1 signInWithPopup runs at a time per user click
+  if (activeSignInPromise) {
+    return activeSignInPromise;
+  }
+
   isSigningIn = true;
   const provider = createBasicGoogleProvider(loginHint);
 
-  try {
-    const result = await signInWithPopup(auth, provider);
-    return { user: result.user, accessToken: cachedAccessToken };
-  } finally {
-    isSigningIn = false;
-  }
+  activeSignInPromise = signInWithPopup(auth, provider)
+    .then((result) => ({
+      user: result.user,
+      accessToken: cachedAccessToken,
+    }))
+    .finally(() => {
+      isSigningIn = false;
+      activeSignInPromise = null;
+    });
+
+  return activeSignInPromise;
 }
 
 export async function refreshDriveToken(loginHint?: string): Promise<string> {
-  const provider = createGoogleDriveProvider(loginHint);
-  try {
-    const driveResult = await signInWithPopup(driveAuth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(driveResult);
-    if (!credential?.accessToken) {
-      throw new Error('Token akses Google Drive tidak diterima dari Google.');
-    }
-    cachedAccessToken = credential.accessToken;
-    return cachedAccessToken;
-  } catch (err: unknown) {
-    const code = (err as { code?: string })?.code;
-    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      throw new Error('Otorisasi Google Drive dibatalkan sebelum selesai.');
-    }
-    if (code === 'auth/popup-blocked') {
-      throw new Error(
-        'Popup izin Google Drive diblokir browser. Klik ikon popup terblokir di bilah alamat kanan atas, pilih Izinkan popup, lalu klik Hubungkan Drive lagi.'
-      );
-    }
-    if (code === 'auth/unauthorized-domain') {
-      throw new Error(
-        'Domain aplikasi ini belum diizinkan pada proyek OAuth Drive. Hubungi admin atau cek domain Firebase Auth.'
-      );
-    }
-    throw err instanceof Error
-      ? err
-      : new Error('Gagal menghubungkan izin Google Drive.');
+  if (activeDriveAuthPromise) {
+    return activeDriveAuthPromise;
   }
+
+  const provider = createGoogleDriveProvider(loginHint);
+  activeDriveAuthPromise = (async () => {
+    try {
+      const driveResult = await signInWithPopup(driveAuth, provider);
+      const credential = GoogleAuthProvider.credentialFromResult(driveResult);
+      if (!credential?.accessToken) {
+        throw new Error('Token akses Google Drive tidak diterima dari Google.');
+      }
+      cachedAccessToken = credential.accessToken;
+      return cachedAccessToken;
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        throw new Error('Otorisasi Google Drive dibatalkan sebelum selesai.');
+      }
+      if (code === 'auth/popup-blocked') {
+        throw new Error(
+          'Popup izin Google Drive diblokir browser. Klik ikon popup terblokir di bilah alamat kanan atas, pilih Izinkan popup, lalu klik Hubungkan Drive lagi.'
+        );
+      }
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        throw new Error(
+          `Domain "${host}" belum diizinkan pada proyek OAuth Drive. Tambahkan di Firebase Console -> Authentication -> Authorized domains.`
+        );
+      }
+      throw err instanceof Error
+        ? err
+        : new Error('Gagal menghubungkan izin Google Drive.');
+    } finally {
+      activeDriveAuthPromise = null;
+    }
+  })();
+
+  return activeDriveAuthPromise;
 }
 
 export async function logout(): Promise<void> {

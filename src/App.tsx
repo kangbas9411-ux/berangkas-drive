@@ -59,6 +59,7 @@ function BrankasApp() {
   const [configLoaded, setConfigLoaded] = useState(false);
   const [passphrase, setPassphrase] = useState<string | null>(null);
   const pendingPassphraseRef = useRef<string | null>(null);
+  const isSigningInRef = useRef(false);
   const [driveQuota, setDriveQuota] = useState<DriveStorageQuota | null>(null);
   const [externalError, setExternalError] = useState<string | null>(null);
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
@@ -75,11 +76,13 @@ function BrankasApp() {
   useEffect(() => {
     const unsubscribe = initAuth(
       (authedUser, token) => {
+        if (isSigningInRef.current) return;
         setUser(authedUser);
         setAccessToken(token ?? getCachedAccessToken());
         setAuthReady(true);
       },
       () => {
+        if (isSigningInRef.current) return;
         setUser(null);
         setAccessToken(null);
         setMemberRecord(null);
@@ -223,7 +226,11 @@ function BrankasApp() {
       });
   }, [accessToken, hasActiveAccess]);
 
-  const handleSignIn = useCallback(async (initialPassphrase?: string) => {
+  const handleSignIn = useCallback(async (initialPassphrase?: string): Promise<boolean> => {
+    if (isSigningInRef.current) {
+      return false;
+    }
+    isSigningInRef.current = true;
     setIsSigningIn(true);
     setAuthError(null);
     pendingPassphraseRef.current = initialPassphrase || null;
@@ -231,17 +238,31 @@ function BrankasApp() {
       const result = await googleSignIn();
       setUser(result.user);
       setAccessToken(result.accessToken);
+      return true;
     } catch (err: unknown) {
       pendingPassphraseRef.current = null;
       const code = (err as { code?: string })?.code;
       if (code === 'auth/popup-closed-by-user') {
-        setAuthError('Login dibatalkan sebelum selesai.');
+        setAuthError(
+          'Popup login Google ditutup sebelum selesai. Pastikan popup tidak terblokir atau coba klik 1 kali lagi.'
+        );
+      } else if (code === 'auth/cancelled-popup-request') {
+        setAuthError(
+          'Permintaan login sebelumnya dibatalkan karena klik berulang. Klik 1 kali saja untuk masuk.'
+        );
       } else if (code === 'auth/popup-blocked') {
         setAuthError('Popup diblokir browser. Izinkan popup untuk masuk dengan Google.');
+      } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setAuthError(
+          `Domain "${host}" belum didaftarkan di Authorized Domains Firebase Console (Authentication -> Settings).`
+        );
       } else {
         setAuthError(err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.');
       }
+      return false;
     } finally {
+      isSigningInRef.current = false;
       setIsSigningIn(false);
     }
   }, []);
@@ -320,7 +341,7 @@ function BrankasApp() {
   if (!user) {
     return (
       <LandingAuthView
-        onSignIn={(initialPass) => void handleSignIn(initialPass)}
+        onSignIn={(initialPass) => handleSignIn(initialPass)}
         isSigningIn={isSigningIn}
         authError={authError}
       />
