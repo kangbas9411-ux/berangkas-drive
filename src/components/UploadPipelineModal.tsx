@@ -83,7 +83,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
   const [isDragging, setIsDragging] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isConnectingDrive, setIsConnectingDrive] = useState(false);
-  const [autoUpload, setAutoUpload] = useState(false);
+  const [autoUpload, setAutoUpload] = useState(true);
   const [globalError, setGlobalError] = useState<string | null>(null);
 
   const updateItem = useCallback((localId: string, patch: Partial<QueuedFileItem>) => {
@@ -443,11 +443,11 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                 <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-emerald-950 truncate">
-                    Google Drive Terhubung
+                    Google Drive Terhubung ({ownerEmail})
                   </p>
                   <p className="text-[11px] text-slate-700">
                     {autoUpload
-                      ? 'File yang dipilih langsung otomatis masuk ke Drive.'
+                      ? 'File yang dipilih langsung otomatis dikompresi, dienkripsi & masuk ke Google Drive akun Anda.'
                       : 'Tandai file yang ingin diunggah lalu klik Unggah Sekaligus.'}
                   </p>
                 </div>
@@ -468,10 +468,10 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                 <HardDrive className="w-4 h-4 text-amber-700 mt-0.5 shrink-0" />
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-slate-900">
-                    Google Drive Belum Terhubung
+                    Hubungkan Drive ({ownerEmail})
                   </p>
                   <p className="text-[11px] text-slate-700 leading-snug">
-                    Klik Hubungkan Drive sekali agar file langsung masuk otomatis ke Drive.
+                    Klik Hubungkan Drive sekali agar file langsung otomatis masuk ke folder BrankasDrive Vault di Google Drive akun Anda sendiri.
                   </p>
                 </div>
               </div>

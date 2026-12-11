@@ -170,9 +170,8 @@ export async function refreshDriveToken(loginHint?: string): Promise<string> {
         );
       }
       if (code === 'auth/unauthorized-domain') {
-        const host = typeof window !== 'undefined' ? window.location.hostname : '';
         throw new Error(
-          `Domain "${host}" belum diizinkan pada proyek OAuth Drive. Tambahkan di Firebase Console -> Authentication -> Authorized domains.`
+          'Izin akses Google Drive belum tersedia pada alamat browser ini. Silakan buka langsung melalui domain utama aplikasi.'
         );
       }
       throw err instanceof Error

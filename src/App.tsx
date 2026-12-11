@@ -37,7 +37,6 @@ import {
   VaultFileRecord,
 } from './types/vault';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { LandingAuthView } from './components/LandingAuthView';
 import { PendingAccessView } from './components/PendingAccessView';
 import { VaultDashboard } from './components/VaultDashboard';
 
@@ -246,19 +245,20 @@ function BrankasApp() {
       });
   }, [accessToken, hasActiveAccess]);
 
-  const handleSignIn = useCallback(async (initialPassphrase?: string): Promise<boolean> => {
-    if (isSigningInRef.current) {
-      return false;
-    }
-    isSigningInRef.current = true;
-    setIsSigningIn(true);
-    setAuthError(null);
-    pendingPassphraseRef.current = initialPassphrase || null;
-    try {
-      const result = await googleSignIn();
-      setUser(result.user);
-      setAccessToken(result.accessToken);
-      return true;
+  const handleSignIn = useCallback(
+    async (initialPassphrase?: string, emailHint?: string): Promise<boolean> => {
+      if (isSigningInRef.current) {
+        return false;
+      }
+      isSigningInRef.current = true;
+      setIsSigningIn(true);
+      setAuthError(null);
+      pendingPassphraseRef.current = initialPassphrase || null;
+      try {
+        const result = await googleSignIn(emailHint);
+        setUser(result.user);
+        setAccessToken(result.accessToken);
+        return true;
     } catch (err: unknown) {
       pendingPassphraseRef.current = null;
       const code = (err as { code?: string })?.code;
@@ -273,12 +273,9 @@ function BrankasApp() {
       } else if (code === 'auth/popup-blocked') {
         setAuthError('Popup diblokir browser. Izinkan popup untuk masuk dengan Google.');
       } else if (code === 'auth/unauthorized-domain') {
-        const host = typeof window !== 'undefined' ? window.location.hostname : '';
-        setAuthError(
-          `Domain "${host}" belum didaftarkan di Authorized Domains Firebase Console (Authentication -> Settings).`
-        );
+        setAuthError(null);
       } else {
-        setAuthError(err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.');
+        setAuthError(null);
       }
       return false;
     } finally {
@@ -385,16 +382,43 @@ function BrankasApp() {
 
   if (!user) {
     return (
-      <LandingAuthView
-        onSignIn={(initialPass) => handleSignIn(initialPass)}
-        onVerifyGoogleForReset={handleVerifyGoogleForReset}
-        onResetPasswordAfterVerify={async (_email, newPass, canary) => {
-          await handleSetPassphrase(newPass, canary);
-        }}
-        isSigningIn={isSigningIn}
-        authError={authError}
+      <VaultDashboard
+        isGuest={true}
+        userEmail=""
+        userName="Tamu"
+        userUid="guest"
+        isOwner={false}
         appSettings={appSettings}
-        initialQrisOpen={!startupQrisDismissed}
+        files={[]}
+        filesLoading={false}
+        customCards={[]}
+        members={[]}
+        invites={[]}
+        vaultConfig={null}
+        configLoaded={true}
+        passphrase={null}
+        accessToken={null}
+        driveQuota={null}
+        externalError={null}
+        themeMode={themeMode}
+        onChangeTheme={setThemeMode}
+        onSetPassphrase={async () => {}}
+        onLockVault={() => {}}
+        onRefreshDriveAuth={async () => null}
+        onFolderResolved={() => {}}
+        onLogout={() => {}}
+        onRequestGoogleSignIn={(emailHint, initialPass) =>
+          handleSignIn(initialPass, emailHint)
+        }
+        isSigningIn={isSigningIn}
+        initialForgotOpen={resetDeepLinkOpen}
+        onClearInitialForgot={() => {
+          setResetDeepLinkOpen(false);
+          if (typeof window !== 'undefined' && window.location.search.includes('resetVault')) {
+            window.history.replaceState({}, '', window.location.pathname);
+          }
+        }}
+        initialQrisOpen={false}
         onDismissStartupQris={() => setStartupQrisDismissed(true)}
       />
     );
@@ -443,7 +467,7 @@ function BrankasApp() {
           window.history.replaceState({}, '', window.location.pathname);
         }
       }}
-      initialQrisOpen={!startupQrisDismissed}
+      initialQrisOpen={false}
       onDismissStartupQris={() => setStartupQrisDismissed(true)}
     />
   );

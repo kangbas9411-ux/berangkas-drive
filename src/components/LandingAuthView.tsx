@@ -16,7 +16,7 @@ interface LandingAuthViewProps {
   ) => Promise<void>;
   onVerifyGoogleForReset?: (email: string) => Promise<boolean>;
   isSigningIn: boolean;
-  authError: string | null;
+  authError?: string | null;
   appSettings: AppSettingsRecord;
   initialQrisOpen?: boolean;
   onDismissStartupQris?: () => void;
@@ -243,9 +243,9 @@ export const LandingAuthView: React.FC<LandingAuthViewProps> = ({
                   </p>
                 </div>
 
-                {(localError || authError) && (
-                  <div className="p-3 rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 text-xs text-red-700 dark:text-red-300">
-                    {localError || authError}
+                {localError && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-900 dark:text-amber-200">
+                    {localError}
                   </div>
                 )}
               </form>
@@ -371,14 +371,6 @@ export const LandingAuthView: React.FC<LandingAuthViewProps> = ({
         open={registerOpen}
         onClose={handleCloseQris}
         isSigningIn={isSigningIn}
-        authError={localError || authError}
-        onProceedGoogleSignIn={async () => {
-          const ok = await handleSubmit();
-          if (ok) {
-            setRegisterOpen(false);
-            onDismissStartupQris?.();
-          }
-        }}
       />
 
       <ForgotPasswordModal

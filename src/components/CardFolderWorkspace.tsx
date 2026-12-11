@@ -401,8 +401,8 @@ export const CardFolderWorkspace: React.FC<CardFolderWorkspaceProps> = ({
                       )}
                     </div>
 
-                    {/* Explorer File Caption */}
-                    <div className="min-w-0 space-y-1">
+                    {/* Explorer File Caption & 1-Tap Download */}
+                    <div className="min-w-0 space-y-1.5">
                       <p
                         title={file.originalName}
                         className="text-xs font-semibold text-slate-900 dark:text-white line-clamp-2 leading-snug break-words"
@@ -410,14 +410,24 @@ export const CardFolderWorkspace: React.FC<CardFolderWorkspaceProps> = ({
                         {file.originalName}
                       </p>
                       <div className="flex items-center justify-between gap-1 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                        <span>{formatBytes(file.encryptedSize)}</span>
-                        {savings > 0 ? (
-                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                            -{savings}%
-                          </span>
-                        ) : (
-                          <span>Lossless</span>
-                        )}
+                        <span className="truncate">
+                          {formatBytes(file.originalSize)}
+                          {savings > 0 ? ` (-${savings}%)` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDownload(file);
+                          }}
+                          disabled={isBusy}
+                          title="Dekripsi, dekompresi lossless, dan unduh file asli langsung"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-sans text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>{isBusy ? '...' : 'Unduh'}</span>
+                        </button>
                       </div>
                     </div>
                   </div>

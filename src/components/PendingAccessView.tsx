@@ -52,20 +52,20 @@ export const PendingAccessView: React.FC<PendingAccessViewProps> = ({
 
           <div>
             <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100 mb-2">
-              Akses Akun Sedang Dibatasi
+              Akun Belum Aktif (Menunggu Aktivasi)
             </h1>
 
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
               Halo <span className="font-medium text-slate-900 dark:text-slate-100">{displayName}</span>, akun Anda (
               <span className="font-mono text-xs text-slate-800 dark:text-slate-200">{userEmail}</span>) saat ini
-              belum dapat mengakses ruang brankas.
+              masih berstatus <strong>OFF</strong> dan belum diaktifkan oleh admin. Lakukan pembayaran QRIS lalu kirim bukti agar akses brankas Anda diaktifkan.
             </p>
           </div>
 
           <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-                Dukungan BrankasDrive (QRIS)
+                Aktivasi Akun via QRIS
               </p>
               <p className="font-display text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
                 {REGISTRATION_PRICE_LABEL}
@@ -77,7 +77,7 @@ export const PendingAccessView: React.FC<PendingAccessViewProps> = ({
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-bold rounded-xl vault-btn-save cursor-pointer whitespace-nowrap shrink-0"
             >
               <UserPlus className="w-4 h-4" />
-              <span>QRIS · {REGISTRATION_PRICE_LABEL}</span>
+              <span>QRIS &amp; Kirim Bukti</span>
             </button>
           </div>
 

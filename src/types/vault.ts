@@ -189,6 +189,7 @@ export interface DriveStorageQuota {
   limit?: number;
   usage?: number;
   usageInDrive?: number;
+  driveEmail?: string;
 }
 
 export function emailToInviteId(email: string): string {

@@ -181,10 +181,8 @@ service cloud.firestore {
               incoming().enabled == false
               || (
                 incoming().enabled == true
-                && (
-                  !exists(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email)))
-                  || get(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email))).data.enabled == true
-                )
+                && exists(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email)))
+                && get(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email))).data.enabled == true
               )
             )
           )

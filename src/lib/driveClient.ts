@@ -186,7 +186,7 @@ export async function deleteDriveFile(accessToken: string, driveFileId: string):
 }
 
 export async function fetchDriveQuota(accessToken: string): Promise<DriveStorageQuota | null> {
-  const res = await fetch(`${DRIVE_API_BASE}/about?fields=storageQuota`, {
+  const res = await fetch(`${DRIVE_API_BASE}/about?fields=storageQuota,user(emailAddress)`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (res.status === 401) {
@@ -201,5 +201,7 @@ export async function fetchDriveQuota(accessToken: string): Promise<DriveStorage
     limit: data.storageQuota.limit ? Number(data.storageQuota.limit) : undefined,
     usage: data.storageQuota.usage ? Number(data.storageQuota.usage) : undefined,
     usageInDrive: data.storageQuota.usageInDrive ? Number(data.storageQuota.usageInDrive) : undefined,
+    driveEmail:
+      typeof data?.user?.emailAddress === 'string' ? data.user.emailAddress : undefined,
   };
 }

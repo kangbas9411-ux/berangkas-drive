@@ -6,6 +6,7 @@ import {
   Coffee,
   Download,
   Eye,
+  EyeOff,
   FileArchive,
   FileCode2,
   FileLock2,
@@ -94,6 +95,7 @@ import {
 import { FileDetailsDrawer } from './FileDetailsDrawer';
 import { FileLongPressModal } from './FileLongPressModal';
 import { ForgotPasswordModal } from './ForgotPasswordModal';
+import { GoogleSignInButton } from './GoogleSignInButton';
 import { OfflineIndicator } from './OfflineIndicator';
 import { OwnerAccessPanel } from './OwnerAccessPanel';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -105,6 +107,7 @@ import { VaultPassphraseModal } from './VaultPassphraseModal';
 type ActiveSection = 'vault' | 'members' | 'admin_settings' | 'security';
 
 interface VaultDashboardProps {
+  isGuest?: boolean;
   userEmail: string;
   userName: string;
   userUid: string;
@@ -132,6 +135,8 @@ interface VaultDashboardProps {
   onRefreshDriveAuth: () => Promise<string | null>;
   onFolderResolved: (folderId: string) => void;
   onLogout: () => void;
+  onRequestGoogleSignIn?: (emailHint?: string, initialPassphrase?: string) => Promise<boolean>;
+  isSigningIn?: boolean;
   initialForgotOpen?: boolean;
   onClearInitialForgot?: () => void;
   initialQrisOpen?: boolean;
@@ -139,6 +144,7 @@ interface VaultDashboardProps {
 }
 
 export const VaultDashboard: React.FC<VaultDashboardProps> = ({
+  isGuest = false,
   userEmail,
   userName,
   userUid,
@@ -163,6 +169,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   onRefreshDriveAuth,
   onFolderResolved,
   onLogout,
+  onRequestGoogleSignIn,
+  isSigningIn = false,
   initialForgotOpen = false,
   onClearInitialForgot,
   initialQrisOpen = false,
@@ -174,8 +182,13 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   const [folderViewMode, setFolderViewMode] = useState<'grid' | 'list'>('grid');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [settingsPopupOpen, setSettingsPopupOpen] = useState(false);
-  const [qrisModalOpen, setQrisModalOpen] = useState(initialQrisOpen);
+  const [qrisModalOpen, setQrisModalOpen] = useState(isGuest ? false : initialQrisOpen);
   const [forgotModalOpen, setForgotModalOpen] = useState(initialForgotOpen);
+  const [loginModalOpen, setLoginModalOpen] = useState(false);
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [loginHintMsg, setLoginHintMsg] = useState<string | null>(null);
 
   React.useEffect(() => {
     setLayoutMode(appSettings.defaultCardLayout);
@@ -225,9 +238,13 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   const syncingOfflineRef = useRef(false);
 
   const refreshOfflineQueueCount = useCallback(async () => {
+    if (isGuest || !userUid || userUid === 'guest') {
+      setOfflineQueueCount(0);
+      return;
+    }
     const q = await getOfflineUploadQueue(userUid);
     setOfflineQueueCount(q.length);
-  }, [userUid]);
+  }, [isGuest, userUid]);
 
   useEffect(() => {
     void refreshOfflineQueueCount();
@@ -910,8 +927,30 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     file.mimeType === 'text/html' ||
     file.mimeType === 'text/plain';
 
+  const handleGuestInterceptCapture = (e: React.SyntheticEvent<HTMLDivElement>) => {
+    if (!isGuest || qrisModalOpen || forgotModalOpen || loginModalOpen) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('[data-guest-allow="true"]') || target?.closest('[data-guest-modal="true"]')) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement
+    ) {
+      target.blur();
+    }
+    setQrisModalOpen(true);
+  };
+
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex">
+    <div
+      onClickCapture={handleGuestInterceptCapture}
+      onFocusCapture={handleGuestInterceptCapture}
+      className="min-h-screen bg-slate-50 dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex"
+    >
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col bg-white dark:bg-[#0E1420] border-r border-slate-200 dark:border-slate-800/80 shrink-0">
         <div className="h-16 px-6 flex items-center justify-between border-b border-slate-200 dark:border-slate-800/80">
@@ -1170,18 +1209,35 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
               <SlidersHorizontal className="w-3.5 h-3.5 hidden sm:inline" />
             </button>
 
-            {/* Compact 1-click Google Drive authorization when session token is not yet active */}
-            {!accessToken && (
+            {/* Compact 1-click Google sign-in modal trigger for guests/admins, or Drive authorization for logged-in users */}
+            {isGuest && onRequestGoogleSignIn ? (
               <button
                 type="button"
-                onClick={() => void onRefreshDriveAuth()}
-                title="Hubungkan izin Google Drive untuk unggah otomatis dan unduh file"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-900 bg-amber-300 border-2 border-amber-600 rounded-xl hover:bg-amber-200 transition-colors cursor-pointer whitespace-nowrap shrink-0 vault-3d-preserve"
+                data-guest-allow="true"
+                onClick={() => {
+                  setLoginHintMsg(null);
+                  setLoginModalOpen(true);
+                }}
+                disabled={isSigningIn}
+                title="Masuk dengan akun Google terdaftar atau Admin"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-900 bg-white border border-white/60 rounded-xl hover:bg-emerald-50 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
               >
-                <HardDrive className="w-3.5 h-3.5" />
-                <span className="md:hidden">Drive</span>
-                <span className="hidden md:inline">Hubungkan Drive</span>
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                <span>{isSigningIn ? 'Masuk...' : 'Masuk Akun'}</span>
               </button>
+            ) : (
+              !accessToken && (
+                <button
+                  type="button"
+                  onClick={() => void onRefreshDriveAuth()}
+                  title="Hubungkan izin Google Drive untuk unggah otomatis dan unduh file"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-900 bg-amber-300 border-2 border-amber-600 rounded-xl hover:bg-amber-200 transition-colors cursor-pointer whitespace-nowrap shrink-0 vault-3d-preserve"
+                >
+                  <HardDrive className="w-3.5 h-3.5" />
+                  <span className="md:hidden">Drive</span>
+                  <span className="hidden md:inline">Hubungkan Drive</span>
+                </button>
+              )
             )}
 
             <button
@@ -1200,7 +1256,9 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
               <span className="sm:hidden">Unggah</span>
             </button>
 
-            <PWAInstallButton variant="topbar" />
+            <div data-guest-allow="true" className="shrink-0">
+              <PWAInstallButton variant="topbar" />
+            </div>
 
             {/* Small Coffee-Icon QRIS Button at far right of top bar */}
             <button
@@ -1279,8 +1337,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 
         {/* Body */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
-          {/* Inline Passphrase Setup / Unlock Banner */}
-          {configLoaded && !passphrase && (
+          {/* Inline Passphrase Setup / Unlock Banner (signed-in users only) */}
+          {!isGuest && configLoaded && !passphrase && (
             <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-3">
                 <KeyRound className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
@@ -1309,7 +1367,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
           )}
 
           {/* Inline Google Drive Connection Banner when Drive token is not yet active in this session */}
-          {!accessToken && (
+          {!isGuest && !accessToken && (
             <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border-2 border-emerald-500/45 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-3">
                 <HardDrive className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
@@ -1333,11 +1391,11 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             </div>
           )}
 
-          {/* External Error Notice (e.g. initial passphrase mismatch or Drive OAuth issue) */}
-          {externalError && (
-            <div className="p-4 rounded-2xl border bg-red-50 dark:bg-red-500/10 border-red-200 dark:border-red-500/30 text-red-900 dark:text-red-200 flex items-start justify-between gap-4 text-sm">
+          {/* External Error Notice (calm non-technical feedback) */}
+          {!isGuest && externalError && (
+            <div className="p-4 rounded-2xl border bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-950 dark:text-amber-200 flex items-start justify-between gap-4 text-sm">
               <div className="flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 mt-0.5 shrink-0" />
+                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
                 <span>{externalError}</span>
               </div>
               <button
@@ -2216,6 +2274,173 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         }}
         registeredEmail={userEmail}
       />
+
+      {isGuest && loginModalOpen && onRequestGoogleSignIn && (
+        <div
+          data-guest-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-emerald-950/60 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="guest-login-modal-title"
+          onClick={() => {
+            if (!isSigningIn) setLoginModalOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-sm vault-popup-green rounded-2xl shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b vault-popup-green-bar flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="w-4 h-4 text-emerald-800 shrink-0" />
+                <h2
+                  id="guest-login-modal-title"
+                  className="font-display text-base font-bold text-slate-900 truncate"
+                >
+                  Masuk Akun BrankasDrive
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLoginModalOpen(false)}
+                disabled={isSigningIn}
+                aria-label="Tutup dialog masuk akun"
+                className="p-1.5 rounded-lg text-slate-700 hover:bg-white/60 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setLoginHintMsg(null);
+                if (loginPassword.length > 0 && loginPassword.length < 8) {
+                  setLoginHintMsg('Kata sandi brankas minimal 8 karakter (atau kosongkan dulu).');
+                  return;
+                }
+                const hint = loginEmail.trim() || undefined;
+                const pass = loginPassword.length >= 8 ? loginPassword : undefined;
+                void onRequestGoogleSignIn(hint, pass).then((ok) => {
+                  if (ok) {
+                    setLoginModalOpen(false);
+                  } else {
+                    setLoginHintMsg(
+                      'Pastikan Anda memilih akun Google yang sudah diaktifkan admin (atau akun admin).'
+                    );
+                  }
+                });
+              }}
+              className="p-4 space-y-3"
+            >
+              <div>
+                <label
+                  htmlFor="guest-login-email"
+                  className="block text-xs font-semibold text-slate-800 mb-1"
+                >
+                  Email Akun Google
+                </label>
+                <input
+                  id="guest-login-email"
+                  type="email"
+                  value={loginEmail}
+                  onChange={(e) => {
+                    setLoginEmail(e.target.value);
+                    setLoginHintMsg(null);
+                  }}
+                  placeholder="nama@gmail.com"
+                  autoComplete="email"
+                  className="w-full px-3 py-2 text-sm bg-white border border-emerald-600/35 text-slate-900 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label
+                    htmlFor="guest-login-password"
+                    className="block text-xs font-semibold text-slate-800"
+                  >
+                    Kata Sandi Brankas
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLoginModalOpen(false);
+                      setForgotModalOpen(true);
+                    }}
+                    className="text-xs font-semibold text-emerald-800 hover:underline cursor-pointer"
+                  >
+                    Lupa Sandi?
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    id="guest-login-password"
+                    type={showLoginPassword ? 'text' : 'password'}
+                    value={loginPassword}
+                    onChange={(e) => {
+                      setLoginPassword(e.target.value);
+                      setLoginHintMsg(null);
+                    }}
+                    placeholder="Masukkan kata sandi brankas (min. 8 karakter)"
+                    autoComplete="current-password"
+                    className="w-full px-3 py-2 pr-9 text-sm bg-white border border-emerald-600/35 text-slate-900 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowLoginPassword((v) => !v)}
+                    aria-label={showLoginPassword ? 'Sembunyikan sandi' : 'Lihat sandi'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    {showLoginPassword ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {loginHintMsg && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950">
+                  {loginHintMsg}
+                </div>
+              )}
+
+              <div className="w-full [&>.gsi-material-button]:w-full pt-1">
+                <GoogleSignInButton
+                  onClick={() => {
+                    setLoginHintMsg(null);
+                    if (loginPassword.length > 0 && loginPassword.length < 8) {
+                      setLoginHintMsg(
+                        'Kata sandi brankas minimal 8 karakter (atau kosongkan dulu).'
+                      );
+                      return;
+                    }
+                    const hint = loginEmail.trim() || undefined;
+                    const pass = loginPassword.length >= 8 ? loginPassword : undefined;
+                    void onRequestGoogleSignIn(hint, pass).then((ok) => {
+                      if (ok) {
+                        setLoginModalOpen(false);
+                      } else {
+                        setLoginHintMsg(
+                          'Pastikan Anda memilih akun Google yang sudah diaktifkan admin (atau akun admin).'
+                        );
+                      }
+                    });
+                  }}
+                  disabled={isSigningIn}
+                  label={isSigningIn ? 'Menghubungkan...' : 'Masuk dengan Google'}
+                />
+              </div>
+
+              <p className="text-[11px] text-slate-700 leading-relaxed">
+                Akun anggota yang sudah diaktifkan admin atau akun admin dapat masuk langsung melalui Login Google tanpa pembayaran.
+              </p>
+            </form>
+          </div>
+        </div>
+      )}
 
       <DecryptedContentModal
         data={decryptedViewer}

@@ -86,7 +86,7 @@ export async function syncMemberOnLogin(user: User): Promise<MemberRecord> {
       };
     }
 
-    let initialEnabled = true;
+    let initialEnabled = owner;
 
     if (!owner && email) {
       const inviteId = emailToInviteId(email);
@@ -94,10 +94,10 @@ export async function syncMemberOnLogin(user: User): Promise<MemberRecord> {
         const inviteSnap = await getDoc(doc(db, 'memberInvites', inviteId));
         if (inviteSnap.exists()) {
           const inviteData = inviteSnap.data() as MemberInviteRecord;
-          initialEnabled = Boolean(inviteData.enabled);
+          initialEnabled = inviteData.enabled === true;
         }
       } catch {
-        initialEnabled = true;
+        initialEnabled = false;
       }
     }
 
