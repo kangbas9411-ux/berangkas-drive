@@ -1,8 +1,9 @@
-import { initializeApp, getApps } from 'firebase/app';
+import { initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   sendPasswordResetEmail,
   signInWithPopup,
   User,
@@ -18,10 +19,9 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-// Primary Firebase App (Firestore + Auth for app database)
+// Primary Firebase App (Firestore + Auth + Google Drive OAuth)
 const app = initializeApp(firebaseConfig);
 export const ACTIVE_FIREBASE_PROJECT_ID = firebaseConfig.projectId;
-export const DRIVE_FIREBASE_PROJECT_ID = 'gen-lang-client-0307442731';
 
 function createOfflineReadyFirestore(): Firestore {
   try {
@@ -43,36 +43,7 @@ export const db = createOfflineReadyFirestore();
 export const auth = getAuth(app);
 auth.languageCode = 'id';
 
-// Dedicated Google Drive OAuth App provisioned via set_up_oauth (Drive API + drive.file scope)
-const DRIVE_OAUTH_CONFIG = {
-  projectId: 'gen-lang-client-0307442731',
-  appId: '1:55165992922:web:23a70601fa5f853dab4ae3',
-  apiKey: atob('QUl6YVN5QXF4WjhYa3BkR191SDlUTlRpd0toZkstejVvdFVXWUtr'),
-  authDomain: 'gen-lang-client-0307442731.firebaseapp.com',
-  storageBucket: 'gen-lang-client-0307442731.firebasestorage.app',
-  messagingSenderId: '55165992922',
-};
-
-const driveApp =
-  getApps().find((existing) => existing.name === 'driveOAuthApp') ??
-  initializeApp(DRIVE_OAUTH_CONFIG, 'driveOAuthApp');
-const driveAuth = getAuth(driveApp);
-
 export const SCOPES = ['https://www.googleapis.com/auth/drive.file'];
-
-function createBasicGoogleProvider(loginHint?: string) {
-  const provider = new GoogleAuthProvider();
-  if (loginHint) {
-    provider.setCustomParameters({
-      login_hint: loginHint,
-    });
-  } else {
-    provider.setCustomParameters({
-      prompt: 'select_account',
-    });
-  }
-  return provider;
-}
 
 function createGoogleDriveProvider(loginHint?: string) {
   const provider = new GoogleAuthProvider();
@@ -109,7 +80,7 @@ export function initAuth(
 ) {
   return onAuthStateChanged(auth, (user: User | null) => {
     // Prevent onAuthStateChanged from resetting/closing the login flow while signInWithPopup is active
-    if (isSigningIn || activeSignInPromise) {
+    if (isSigningIn || activeSignInPromise || activeDriveAuthPromise) {
       return;
     }
 
@@ -131,13 +102,19 @@ export async function googleSignIn(
   }
 
   isSigningIn = true;
-  const provider = createBasicGoogleProvider(loginHint);
+  const provider = createGoogleDriveProvider(loginHint);
 
   activeSignInPromise = signInWithPopup(auth, provider)
-    .then((result) => ({
-      user: result.user,
-      accessToken: cachedAccessToken,
-    }))
+    .then((result) => {
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (credential?.accessToken) {
+        cachedAccessToken = credential.accessToken;
+      }
+      return {
+        user: result.user,
+        accessToken: cachedAccessToken,
+      };
+    })
     .finally(() => {
       isSigningIn = false;
       activeSignInPromise = null;
@@ -151,13 +128,17 @@ export async function refreshDriveToken(loginHint?: string): Promise<string> {
     return activeDriveAuthPromise;
   }
 
-  const provider = createGoogleDriveProvider(loginHint);
+  const provider = createGoogleDriveProvider(loginHint || auth.currentUser?.email || undefined);
+  isSigningIn = true;
+
   activeDriveAuthPromise = (async () => {
     try {
-      const driveResult = await signInWithPopup(driveAuth, provider);
+      const driveResult = auth.currentUser
+        ? await reauthenticateWithPopup(auth.currentUser, provider)
+        : await signInWithPopup(auth, provider);
       const credential = GoogleAuthProvider.credentialFromResult(driveResult);
       if (!credential?.accessToken) {
-        throw new Error('Token akses Google Drive tidak diterima dari Google.');
+        throw new Error('Token akses Google Drive tidak diterima dari Google. Pastikan izin Google Drive dicentang saat masuk.');
       }
       cachedAccessToken = credential.accessToken;
       return cachedAccessToken;
@@ -168,19 +149,27 @@ export async function refreshDriveToken(loginHint?: string): Promise<string> {
       }
       if (code === 'auth/popup-blocked') {
         throw new Error(
-          'Popup izin Google Drive diblokir browser. Klik ikon popup terblokir di bilah alamat kanan atas, pilih Izinkan popup, lalu klik Hubungkan Drive lagi.'
+          'Popup izin Google Drive diblokir browser. Izinkan popup di Chrome atau buka aplikasi di tab penuh, lalu klik Hubungkan Google Drive lagi.'
+        );
+      }
+      if (code === 'auth/user-mismatch') {
+        const expectedEmail = loginHint || auth.currentUser?.email || 'akun login Anda';
+        throw new Error(
+          `Akun Google yang dipilih berbeda. Pilih akun ${expectedEmail} agar file masuk ke Google Drive akun Anda.`
         );
       }
       if (code === 'auth/unauthorized-domain') {
         const host = typeof window !== 'undefined' ? window.location?.hostname : '';
         throw new Error(
-          `Domain${host ? ` "${host}"` : ''} belum didaftarkan di Authorized Domains proyek Firebase Drive (${DRIVE_FIREBASE_PROJECT_ID}).`
+          `Domain${host ? ` "${host}"` : ''} belum didaftarkan di Authorized Domains proyek Firebase (${ACTIVE_FIREBASE_PROJECT_ID}).`
         );
       }
-      throw err instanceof Error
-        ? err
-        : new Error('Gagal menghubungkan izin Google Drive.');
+      if (err instanceof Error && !err.message.includes('Firebase:')) {
+        throw err;
+      }
+      throw new Error('Gagal menghubungkan izin Google Drive. Silakan coba lagi.');
     } finally {
+      isSigningIn = false;
       activeDriveAuthPromise = null;
     }
   })();
@@ -190,7 +179,7 @@ export async function refreshDriveToken(loginHint?: string): Promise<string> {
 
 export async function logout(): Promise<void> {
   cachedAccessToken = null;
-  await Promise.allSettled([auth.signOut(), driveAuth.signOut()]);
+  await auth.signOut();
 }
 
 export interface GoogleSignInResult {
