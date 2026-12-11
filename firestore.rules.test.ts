@@ -11,10 +11,10 @@ export const dirtyDozenSecurityCases = [
     expected: 'PERMISSION_DENIED',
   },
   {
-    name: '02. Non-owner self-enabling without invite must fail',
-    auth: { uid: 'user-1', email: 'user1@example.com', email_verified: true },
+    name: '02. Pre-blocked member (invite enabled=false) self-enabling must fail',
+    auth: { uid: 'blocked-user', email: 'blocked@example.com', email_verified: true },
     operation: 'create',
-    path: 'members/user-1',
+    path: 'members/blocked-user',
     payload: { role: 'member', enabled: true },
     expected: 'PERMISSION_DENIED',
   },
@@ -91,6 +91,14 @@ export const dirtyDozenSecurityCases = [
     auth: { uid: 'active-user', email: 'active@example.com', email_verified: true },
     operation: 'list',
     path: 'members',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '13. Non-admin modifying appSettings/public must fail',
+    auth: { uid: 'active-user', email: 'active@example.com', email_verified: true },
+    operation: 'update',
+    path: 'appSettings/public',
+    payload: { brandTitle: 'Hacked' },
     expected: 'PERMISSION_DENIED',
   },
 ];

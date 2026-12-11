@@ -14,13 +14,15 @@ import {
   Unsubscribe,
 } from 'firebase/firestore';
 import {
+  ADMIN_EMAILS,
+  AppSettingsRecord,
   CardColorKey,
   CardIconKey,
+  DEFAULT_APP_SETTINGS,
   emailToInviteId,
   FileCategory,
   MemberInviteRecord,
   MemberRecord,
-  OWNER_EMAIL,
   VAULT_LIMITS,
   VaultCardRecord,
   VaultConfigRecord,
@@ -29,7 +31,9 @@ import {
 import { db, handleFirestoreError, OperationType } from './firebase';
 
 export function isOwnerEmail(email?: string | null): boolean {
-  return Boolean(email && email.trim().toLowerCase() === OWNER_EMAIL);
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  return (ADMIN_EMAILS as readonly string[]).includes(normalized);
 }
 
 export async function syncMemberOnLogin(user: User): Promise<MemberRecord> {
@@ -43,10 +47,32 @@ export async function syncMemberOnLogin(user: User): Promise<MemberRecord> {
   const memberRef = doc(db, 'members', user.uid);
 
   try {
+    const owner = isOwnerEmail(email);
     const existingSnap = await getDoc(memberRef);
     if (existingSnap.exists()) {
       const existingData = existingSnap.data() as MemberRecord;
-      if (existingData.displayName !== displayName || existingData.photoURL !== photoURL) {
+      const needsAdminPromotion = owner && (existingData.role !== 'owner' || !existingData.enabled);
+      const needsProfileUpdate =
+        existingData.displayName !== displayName || existingData.photoURL !== photoURL;
+
+      if (needsAdminPromotion) {
+        await updateDoc(memberRef, {
+          role: 'owner',
+          enabled: true,
+          displayName,
+          photoURL,
+          updatedAt: serverTimestamp(),
+        });
+        return {
+          ...existingData,
+          role: 'owner',
+          enabled: true,
+          displayName,
+          photoURL,
+        };
+      }
+
+      if (needsProfileUpdate) {
         await updateDoc(memberRef, {
           displayName,
           photoURL,
@@ -60,8 +86,7 @@ export async function syncMemberOnLogin(user: User): Promise<MemberRecord> {
       };
     }
 
-    const owner = isOwnerEmail(email);
-    let initialEnabled = owner;
+    let initialEnabled = true;
 
     if (!owner && email) {
       const inviteId = emailToInviteId(email);
@@ -72,7 +97,7 @@ export async function syncMemberOnLogin(user: User): Promise<MemberRecord> {
           initialEnabled = Boolean(inviteData.enabled);
         }
       } catch {
-        initialEnabled = false;
+        initialEnabled = true;
       }
     }
 
@@ -490,6 +515,78 @@ export async function saveVaultConfig(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+function normalizeAppSettings(raw?: Partial<AppSettingsRecord> | null): AppSettingsRecord {
+  const d = DEFAULT_APP_SETTINGS;
+  return {
+    settingId: 'public',
+    brandTitle: (raw?.brandTitle || d.brandTitle).trim().slice(0, VAULT_LIMITS.maxBrandTitleLength) || d.brandTitle,
+    heroBadge: (raw?.heroBadge || d.heroBadge).trim().slice(0, VAULT_LIMITS.maxHeroBadgeLength) || d.heroBadge,
+    heroTitle: (raw?.heroTitle || d.heroTitle).trim().slice(0, VAULT_LIMITS.maxHeroTitleLength) || d.heroTitle,
+    heroSubtitle: (raw?.heroSubtitle || d.heroSubtitle).trim().slice(0, VAULT_LIMITS.maxHeroSubtitleLength) || d.heroSubtitle,
+    feature4Badge: (raw?.feature4Badge || d.feature4Badge).trim().slice(0, 80) || d.feature4Badge,
+    feature4Title: (raw?.feature4Title || d.feature4Title).trim().slice(0, VAULT_LIMITS.maxFeatureTitleLength) || d.feature4Title,
+    feature4Desc: (raw?.feature4Desc || d.feature4Desc).trim().slice(0, VAULT_LIMITS.maxFeatureDescLength) || d.feature4Desc,
+    footerText: (raw?.footerText || d.footerText).trim().slice(0, VAULT_LIMITS.maxFooterTextLength) || d.footerText,
+    defaultCardLayout: raw?.defaultCardLayout === 'list' ? 'list' : 'grid',
+    landingLayout:
+      raw?.landingLayout === 'split-left' || raw?.landingLayout === 'centered'
+        ? raw.landingLayout
+        : 'split-right',
+    gridColumns: raw?.gridColumns === '2' ? '2' : '3',
+    updatedByUid: raw?.updatedByUid || 'system',
+    updatedAt: raw?.updatedAt,
+  };
+}
+
+export function subscribeAppSettings(
+  onChange: (settings: AppSettingsRecord) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'appSettings', 'public'),
+    (snap) => {
+      onChange(normalizeAppSettings(snap.exists() ? (snap.data() as Partial<AppSettingsRecord>) : null));
+    },
+    () => {
+      onChange(normalizeAppSettings(null));
+    }
+  );
+}
+
+export async function saveAppSettings(
+  adminUid: string,
+  draft: Omit<AppSettingsRecord, 'settingId' | 'updatedByUid' | 'updatedAt'>
+): Promise<void> {
+  const path = 'appSettings/public';
+  const ref = doc(db, 'appSettings', 'public');
+  const normalized = normalizeAppSettings({ ...draft, settingId: 'public', updatedByUid: adminUid });
+  try {
+    const snap = await getDoc(ref);
+    const payload = {
+      settingId: 'public',
+      brandTitle: normalized.brandTitle,
+      heroBadge: normalized.heroBadge,
+      heroTitle: normalized.heroTitle,
+      heroSubtitle: normalized.heroSubtitle,
+      feature4Badge: normalized.feature4Badge,
+      feature4Title: normalized.feature4Title,
+      feature4Desc: normalized.feature4Desc,
+      footerText: normalized.footerText,
+      defaultCardLayout: normalized.defaultCardLayout,
+      landingLayout: normalized.landingLayout,
+      gridColumns: normalized.gridColumns,
+      updatedByUid: adminUid,
+      updatedAt: serverTimestamp(),
+    };
+    if (snap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, payload);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

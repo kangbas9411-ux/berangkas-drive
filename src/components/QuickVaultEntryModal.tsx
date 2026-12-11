@@ -11,6 +11,10 @@ import {
   uploadEncryptedBlobToDrive,
 } from '../lib/driveClient';
 import { createVaultFileRecord } from '../lib/vaultFirestore';
+import {
+  cacheEncryptedContainer,
+  enqueueOfflineUpload,
+} from '../lib/offlineVaultStore';
 import { EntryKind, generateSafeId, VAULT_LIMITS } from '../types/vault';
 
 interface QuickVaultEntryModalProps {
@@ -97,8 +101,9 @@ export const QuickVaultEntryModal: React.FC<QuickVaultEntryModalProps> = ({
       return;
     }
 
+    const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
     let token = accessToken;
-    if (!token) {
+    if (isOnline && !token) {
       onClearDriveError?.();
       token = await onRequestDriveAuth();
       if (!token) {
@@ -111,23 +116,6 @@ export const QuickVaultEntryModal: React.FC<QuickVaultEntryModalProps> = ({
 
     setIsSaving(true);
     try {
-      let folderId: string;
-      try {
-        folderId = await ensureVaultFolder(token, cachedFolderId || undefined);
-      } catch (err) {
-        if (err instanceof DriveAuthExpiredError) {
-          const refreshed = await onRequestDriveAuth();
-          if (!refreshed) throw err;
-          token = refreshed;
-          folderId = await ensureVaultFolder(token, cachedFolderId || undefined);
-        } else {
-          throw err;
-        }
-      }
-      if (folderId && folderId !== cachedFolderId) {
-        onFolderResolved(folderId);
-      }
-
       const encoder = new TextEncoder();
       let rawText: string;
       let fileName: string;
@@ -173,6 +161,48 @@ export const QuickVaultEntryModal: React.FC<QuickVaultEntryModalProps> = ({
 
       const fileId = generateSafeId('vlt');
       const driveFileName = `${fileId}.vlt`;
+      await cacheEncryptedContainer(fileId, encryptedContainer);
+
+      if (!isOnline || !token) {
+        await enqueueOfflineUpload({
+          fileId,
+          ownerUid,
+          ownerEmail,
+          cardId,
+          entryKind,
+          driveFileName,
+          originalName: fileName,
+          mimeType,
+          category: 'dokumen',
+          originalSize: originalBytes.byteLength,
+          compressedSize: compressedPayload.byteLength,
+          encryptedSize: encryptedContainer.byteLength,
+          compressionAlgo: algo,
+          encryptionAlgo: 'AES-256-GCM',
+          sha256,
+          encryptedBytes: encryptedContainer,
+          createdAtMs: Date.now(),
+        });
+        onClose();
+        return;
+      }
+
+      let folderId: string;
+      try {
+        folderId = await ensureVaultFolder(token, cachedFolderId || undefined);
+      } catch (err) {
+        if (err instanceof DriveAuthExpiredError) {
+          const refreshed = await onRequestDriveAuth();
+          if (!refreshed) throw err;
+          token = refreshed;
+          folderId = await ensureVaultFolder(token, cachedFolderId || undefined);
+        } else {
+          throw err;
+        }
+      }
+      if (folderId && folderId !== cachedFolderId) {
+        onFolderResolved(folderId);
+      }
 
       let uploaded;
       try {

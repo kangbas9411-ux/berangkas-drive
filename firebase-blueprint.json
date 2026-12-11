@@ -2,7 +2,7 @@
   "entities": {
     "Member": {
       "title": "Member",
-      "description": "Registered application user with admin-controlled ON/OFF access status.",
+      "description": "Registered application user auto-activated ON at first login (unless pre-disabled) with admin-controlled ON/OFF access status.",
       "type": "object",
       "properties": {
         "uid": {
@@ -335,6 +335,111 @@
         }
       },
       "required": ["uid", "canaryCiphertext", "canarySalt", "canaryIv", "driveFolderId", "createdAt", "updatedAt"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Admin-editable public display copy and layout configuration for BrankasDrive.",
+      "type": "object",
+      "properties": {
+        "settingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Configuration document ID (public)."
+        },
+        "brandTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Application brand name shown in the header."
+        },
+        "heroBadge": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Short tagline above the landing hero headline."
+        },
+        "heroTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180,
+          "description": "Primary hero headline text."
+        },
+        "heroSubtitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Hero description paragraph."
+        },
+        "feature4Badge": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Label for the fourth highlight card."
+        },
+        "feature4Title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Title for the fourth highlight card."
+        },
+        "feature4Desc": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400,
+          "description": "Description for the fourth highlight card."
+        },
+        "footerText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Footer copyright or summary text."
+        },
+        "defaultCardLayout": {
+          "type": "string",
+          "enum": ["grid", "list"],
+          "description": "Default card layout mode (grid or vertical list)."
+        },
+        "landingLayout": {
+          "type": "string",
+          "enum": ["split-right", "split-left", "centered"],
+          "description": "Landing page hero arrangement."
+        },
+        "gridColumns": {
+          "type": "string",
+          "enum": ["2", "3"],
+          "description": "Desktop card grid column count."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin UID who last updated the settings."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "settingId",
+        "brandTitle",
+        "heroBadge",
+        "heroTitle",
+        "heroSubtitle",
+        "feature4Badge",
+        "feature4Title",
+        "feature4Desc",
+        "footerText",
+        "defaultCardLayout",
+        "landingLayout",
+        "gridColumns",
+        "updatedByUid",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -357,6 +462,10 @@
     "/vaultConfig/{configUid}": {
       "schema": { "$ref": "#/entities/VaultConfig" },
       "description": "User-private cryptographic canary and Google Drive vault folder pointer."
+    },
+    "/appSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Admin-editable display text and layout configuration."
     }
   }
 }

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { UserPlus, Search, Trash2, ShieldCheck, ShieldOff } from 'lucide-react';
 import {
   deleteInviteRecord,
+  isOwnerEmail,
   removeMemberRecord,
   toggleInviteAccess,
   toggleMemberAccess,
@@ -9,9 +10,9 @@ import {
 } from '../lib/vaultFirestore';
 import { formatTimestampID } from '../lib/formatters';
 import {
+  ADMIN_EMAILS,
   MemberInviteRecord,
   MemberRecord,
-  OWNER_EMAIL,
   VAULT_LIMITS,
 } from '../types/vault';
 import { ConfirmActionModal } from './ConfirmActionModal';
@@ -22,7 +23,7 @@ interface OwnerAccessPanelProps {
   invites: MemberInviteRecord[];
 }
 
-type FilterMode = 'semua' | 'aktif' | 'nonaktif';
+type FilterMode = 'semua' | 'masuk' | 'aktif' | 'nonaktif';
 
 interface CombinedRow {
   key: string;
@@ -60,13 +61,14 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
 
     for (const member of members) {
       const emailLower = member.email.toLowerCase();
+      const isAdminAccount = isOwnerEmail(emailLower) || member.role === 'owner';
       map.set(emailLower, {
         key: `m_${member.uid}`,
         email: emailLower,
         displayName: member.displayName,
-        note: member.role === 'owner' ? 'Admin Utama Aplikasi' : '',
+        note: isAdminAccount ? 'Admin Utama Aplikasi' : '',
         enabled: member.enabled,
-        isOwnerRow: emailLower === OWNER_EMAIL || member.role === 'owner',
+        isOwnerRow: isAdminAccount,
         hasSignedIn: true,
         member,
         updatedAt: member.updatedAt || member.requestedAt,
@@ -82,13 +84,14 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
           existing.note = invite.note;
         }
       } else {
+        const isAdminAccount = isOwnerEmail(emailLower);
         map.set(emailLower, {
           key: `i_${invite.inviteId}`,
           email: emailLower,
           displayName: emailLower.split('@')[0],
           note: invite.note,
           enabled: invite.enabled,
-          isOwnerRow: emailLower === OWNER_EMAIL,
+          isOwnerRow: isAdminAccount,
           hasSignedIn: false,
           invite,
           updatedAt: invite.updatedAt || invite.createdAt,
@@ -108,6 +111,7 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return rows.filter((row) => {
+      if (filterMode === 'masuk' && !row.hasSignedIn) return false;
       if (filterMode === 'aktif' && !row.enabled) return false;
       if (filterMode === 'nonaktif' && row.enabled) return false;
       if (!q) return true;
@@ -132,7 +136,7 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
       setFormError('Masukkan alamat email Google yang valid.');
       return;
     }
-    if (normalized === OWNER_EMAIL) {
+    if (isOwnerEmail(normalized)) {
       setFormError('Email admin utama sudah selalu aktif (ON).');
       return;
     }
@@ -190,17 +194,19 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
-            Kontrol Admin &amp; Akses Anggota (ON / OFF)
+          <p className="text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+            Menu Khusus Admin
+          </p>
+          <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100 mt-1">
+            Anggota Masuk &amp; Kontrol Akses
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Admin utama: <span className="font-mono text-slate-900 dark:text-slate-200">{OWNER_EMAIL}</span>. Pendaftar
-            baru (biaya daftar Rp 50.000) otomatis muncul berstatus OFF; ubah sakelar ke ON setelah pembayaran diterima.
+            Admin resmi: <span className="font-mono text-slate-900 dark:text-slate-200">{ADMIN_EMAILS.join(' · ')}</span>. Daftar seluruh akun Google yang masuk ke aplikasi beserta kontrol aksesnya (tidak terlihat oleh pengguna biasa).
           </p>
         </div>
 
         <div className="flex items-center gap-4 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400 shrink-0">
-          <span>Total: {rows.length}</span>
+          <span>Masuk: {members.length}</span>
           <span aria-hidden="true">·</span>
           <span className="text-emerald-600 dark:text-emerald-400 font-medium">ON: {activeCount}</span>
           <span aria-hidden="true">·</span>
@@ -289,6 +295,7 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
           {(
             [
               { id: 'semua', label: 'Semua' },
+              { id: 'masuk', label: 'Anggota Masuk' },
               { id: 'aktif', label: 'Aktif (ON)' },
               { id: 'nonaktif', label: 'Nonaktif (OFF)' },
             ] as const

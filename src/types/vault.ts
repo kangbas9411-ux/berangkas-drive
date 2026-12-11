@@ -1,4 +1,5 @@
 export const OWNER_EMAIL = 'kangbas9411@gmail.com';
+export const ADMIN_EMAILS = ['kangbas9411@gmail.com', 'tomyabdy@gmail.com'] as const;
 
 export const VAULT_LIMITS = {
   maxIdLength: 128,
@@ -11,7 +12,51 @@ export const VAULT_LIMITS = {
   maxDriveIdLength: 256,
   maxCardNameLength: 60,
   maxCardDescLength: 160,
+  maxBrandTitleLength: 60,
+  maxHeroBadgeLength: 160,
+  maxHeroTitleLength: 180,
+  maxHeroSubtitleLength: 500,
+  maxFeatureTitleLength: 100,
+  maxFeatureDescLength: 400,
+  maxFooterTextLength: 160,
 } as const;
+
+export type LandingLayoutMode = 'split-right' | 'split-left' | 'centered';
+export type GridColumnsMode = '2' | '3';
+
+export interface AppSettingsRecord {
+  settingId: string;
+  brandTitle: string;
+  heroBadge: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  feature4Badge: string;
+  feature4Title: string;
+  feature4Desc: string;
+  footerText: string;
+  defaultCardLayout: 'grid' | 'list';
+  landingLayout: LandingLayoutMode;
+  gridColumns: GridColumnsMode;
+  updatedByUid: string;
+  updatedAt?: unknown;
+}
+
+export const DEFAULT_APP_SETTINGS: Omit<AppSettingsRecord, 'updatedByUid' | 'updatedAt'> = {
+  settingId: 'public',
+  brandTitle: 'BrankasDrive',
+  heroBadge: 'Dikompresi Lossless & Terenkripsi · Langsung Masuk ke Google Drive Anda',
+  heroTitle: 'Berangkas file pribadi yang ringkas di Drive, aman tergembok saat disimpan.',
+  heroSubtitle:
+    'Setiap Foto, Video, URL, HTML, dan Data Pribadi otomatis dikompresi lossless agar hemat kuota, dienkripsi AES-256-GCM dengan sandi Anda, lalu langsung masuk ke Google Drive pribadi Anda. Gabung sekarang secara gratis — rapi, privat, dan dukung seikhlasnya.',
+  feature4Badge: '04 · Banyak Menu & Akurat',
+  feature4Title: 'Banyak Menu & Penyimpanan Akurat',
+  feature4Desc:
+    'Tersedia beragam menu rapi (Foto, Video, URL, HTML, Data Pribadi hingga Kartu Kustom) dengan verifikasi SHA-256 yang 100% akurat. Gabung gratis sekarang dengan akun Google Anda — praktis, hemat ruang Drive, dan dukung seikhlasnya.',
+  footerText: 'BrankasDrive — Penyimpanan Terenkripsi & Terkompresi',
+  defaultCardLayout: 'grid',
+  landingLayout: 'split-right',
+  gridColumns: '3',
+};
 
 export type FileCategory = 'dokumen' | 'gambar' | 'arsip' | 'media' | 'lainnya';
 export type EntryKind = 'file' | 'url' | 'html' | 'note';

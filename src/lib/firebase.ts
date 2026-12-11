@@ -3,16 +3,43 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithPopup,
   User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  Firestore,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 // Primary Firebase App (Firestore + Auth for app database)
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createOfflineReadyFirestore(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createOfflineReadyFirestore();
 export const auth = getAuth(app);
+auth.languageCode = 'id';
 
 // Dedicated Google Drive OAuth App provisioned via set_up_oauth (Drive API + drive.file scope)
 const DRIVE_OAUTH_CONFIG = {
@@ -162,6 +189,51 @@ export async function refreshDriveToken(loginHint?: string): Promise<string> {
 export async function logout(): Promise<void> {
   cachedAccessToken = null;
   await Promise.allSettled([auth.signOut(), driveAuth.signOut()]);
+}
+
+export async function requestPasswordResetEmail(email: string): Promise<{
+  status: 'sent' | 'google_only';
+  message: string;
+}> {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) {
+    throw new Error('Masukkan alamat email yang valid.');
+  }
+
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://kangbas.my.id';
+
+  const continueUrl = `${origin}/?resetVault=1&email=${encodeURIComponent(normalized)}`;
+
+  try {
+    await sendPasswordResetEmail(auth, normalized, {
+      url: continueUrl,
+      handleCodeInApp: false,
+    });
+    return {
+      status: 'sent',
+      message: `Pesan email untuk ubah kata sandi telah dikirim ke ${normalized}. Silakan buka Kotak Masuk atau folder Spam Gmail Anda lalu klik tautan di dalamnya.`,
+    };
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'auth/invalid-email') {
+      throw new Error('Format alamat email tidak valid.');
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('Terlalu banyak permintaan ubah sandi. Silakan tunggu beberapa menit sebelum mencoba lagi.');
+    }
+    if (code === 'auth/operation-not-allowed' || code === 'auth/user-not-found') {
+      return {
+        status: 'google_only',
+        message: `Akun ${normalized} terhubung melalui Login Google. Klik tombol verifikasi Google di bawah untuk membuktikan kepemilikan email ${normalized} dan langsung mengatur Kata Sandi Brankas baru.`,
+      };
+    }
+    throw err instanceof Error
+      ? err
+      : new Error('Gagal mengirim permintaan ubah kata sandi ke email.');
+  }
 }
 
 // Connection validation required by firebase-integration-rpc

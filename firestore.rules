@@ -36,7 +36,7 @@ service cloud.firestore {
     }
 
     function isOwner() {
-      return isVerifiedEmail() && userEmail() == 'kangbas9411@gmail.com';
+      return isVerifiedEmail() && userEmail() in ['kangbas9411@gmail.com', 'tomyabdy@gmail.com'];
     }
 
     function isActiveMember() {
@@ -134,6 +134,33 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAppSettings(data) {
+      return data.keys().hasAll([
+          'settingId', 'brandTitle', 'heroBadge', 'heroTitle', 'heroSubtitle',
+          'feature4Badge', 'feature4Title', 'feature4Desc', 'footerText',
+          'defaultCardLayout', 'landingLayout', 'gridColumns', 'updatedByUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'settingId', 'brandTitle', 'heroBadge', 'heroTitle', 'heroSubtitle',
+          'feature4Badge', 'feature4Title', 'feature4Desc', 'footerText',
+          'defaultCardLayout', 'landingLayout', 'gridColumns', 'updatedByUid', 'updatedAt'
+        ])
+        && isValidId(data.settingId)
+        && data.brandTitle is string && data.brandTitle.size() >= 1 && data.brandTitle.size() <= 60
+        && data.heroBadge is string && data.heroBadge.size() >= 1 && data.heroBadge.size() <= 160
+        && data.heroTitle is string && data.heroTitle.size() >= 1 && data.heroTitle.size() <= 180
+        && data.heroSubtitle is string && data.heroSubtitle.size() >= 1 && data.heroSubtitle.size() <= 500
+        && data.feature4Badge is string && data.feature4Badge.size() >= 1 && data.feature4Badge.size() <= 80
+        && data.feature4Title is string && data.feature4Title.size() >= 1 && data.feature4Title.size() <= 100
+        && data.feature4Desc is string && data.feature4Desc.size() >= 1 && data.feature4Desc.size() <= 400
+        && data.footerText is string && data.footerText.size() >= 1 && data.footerText.size() <= 160
+        && data.defaultCardLayout in ['grid', 'list']
+        && data.landingLayout in ['split-right', 'split-left', 'centered']
+        && data.gridColumns in ['2', '3']
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
     // 1. Members collection (Admin ON/OFF control + isolated self-profile)
     match /members/{memberId} {
       allow get: if isOwner() || (isVerifiedEmail() && isValidId(memberId) && memberId == request.auth.uid);
@@ -153,8 +180,11 @@ service cloud.firestore {
             incoming().role == 'member' && (
               incoming().enabled == false
               || (
-                exists(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email)))
-                && get(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email))).data.enabled == true
+                incoming().enabled == true
+                && (
+                  !exists(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email)))
+                  || get(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email))).data.enabled == true
+                )
               )
             )
           )
@@ -168,7 +198,7 @@ service cloud.firestore {
         && incoming().requestedAt == existing().requestedAt
         && incoming().updatedAt == request.time
         && (
-          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'role', 'updatedAt']))
+          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'role', 'displayName', 'photoURL', 'updatedAt']))
           || (
             memberId == request.auth.uid
             && incoming().role == existing().role
@@ -324,6 +354,35 @@ service cloud.firestore {
         && isValidId(configUid)
         && configUid == request.auth.uid
         && isActiveAccess();
+    }
+
+    // 6. Public App Display & Layout Settings (Admin-editable, read-only for visitors)
+    match /appSettings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'public';
+      allow list: if isOwner();
+
+      allow create: if isOwner()
+        && isValidId(settingId)
+        && settingId == 'public'
+        && isValidAppSettings(incoming())
+        && incoming().settingId == settingId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner()
+        && isValidId(settingId)
+        && settingId == 'public'
+        && isValidAppSettings(incoming())
+        && incoming().settingId == existing().settingId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'brandTitle', 'heroBadge', 'heroTitle', 'heroSubtitle',
+          'feature4Badge', 'feature4Title', 'feature4Desc', 'footerText',
+          'defaultCardLayout', 'landingLayout', 'gridColumns', 'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if false;
     }
   }
 }

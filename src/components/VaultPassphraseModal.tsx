@@ -9,6 +9,7 @@ interface VaultPassphraseModalProps {
     passphrase: string,
     newCanary?: { canaryCiphertext: string; canarySalt: string; canaryIv: string }
   ) => Promise<void>;
+  onOpenForgotPassword?: () => void;
   onCancel?: () => void;
   closable?: boolean;
 }
@@ -16,6 +17,7 @@ interface VaultPassphraseModalProps {
 export const VaultPassphraseModal: React.FC<VaultPassphraseModalProps> = ({
   existingConfig,
   onUnlocked,
+  onOpenForgotPassword,
   onCancel,
   closable = false,
 }) => {
@@ -100,12 +102,23 @@ export const VaultPassphraseModal: React.FC<VaultPassphraseModalProps> = ({
           </p>
 
           <div>
-            <label
-              htmlFor="vault-passphrase"
-              className="block text-xs font-semibold text-slate-800 mb-1"
-            >
-              Kata Sandi Brankas (min. 8 karakter)
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label
+                htmlFor="vault-passphrase"
+                className="block text-xs font-semibold text-slate-800"
+              >
+                Kata Sandi Brankas (min. 8 karakter)
+              </label>
+              {!isFirstSetup && onOpenForgotPassword && (
+                <button
+                  type="button"
+                  onClick={onOpenForgotPassword}
+                  className="text-[11px] font-bold text-emerald-900 hover:underline underline-offset-2 cursor-pointer"
+                >
+                  Lupa Sandi?
+                </button>
+              )}
+            </div>
             <div className="relative">
               <input
                 id="vault-passphrase"

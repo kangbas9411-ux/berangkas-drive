@@ -19,6 +19,7 @@ import {
   isOwnerEmail,
   saveVaultConfig,
   subscribeAllMembers,
+  subscribeAppSettings,
   subscribeMemberInvites,
   subscribeOwnMember,
   subscribeVaultCards,
@@ -26,6 +27,8 @@ import {
   syncMemberOnLogin,
 } from './lib/vaultFirestore';
 import {
+  AppSettingsRecord,
+  DEFAULT_APP_SETTINGS,
   DriveStorageQuota,
   MemberInviteRecord,
   MemberRecord,
@@ -63,6 +66,16 @@ function BrankasApp() {
   const [driveQuota, setDriveQuota] = useState<DriveStorageQuota | null>(null);
   const [externalError, setExternalError] = useState<string | null>(null);
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
+  const [appSettings, setAppSettings] = useState<AppSettingsRecord>({
+    ...DEFAULT_APP_SETTINGS,
+    updatedByUid: 'system',
+  });
+  const [startupQrisDismissed, setStartupQrisDismissed] = useState(false);
+  const [resetDeepLinkOpen, setResetDeepLinkOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('resetVault') === '1' || params.get('mode') === 'resetPassword';
+  });
 
   useEffect(() => {
     const root = document.documentElement;
@@ -72,6 +85,13 @@ function BrankasApp() {
       root.classList.remove('dark');
     }
   }, [themeMode]);
+
+  useEffect(() => {
+    const unsub = subscribeAppSettings((nextSettings) => {
+      setAppSettings(nextSettings);
+    });
+    return unsub;
+  }, []);
 
   useEffect(() => {
     const unsubscribe = initAuth(
@@ -267,6 +287,31 @@ function BrankasApp() {
     }
   }, []);
 
+  const handleVerifyGoogleForReset = useCallback(async (targetEmail: string): Promise<boolean> => {
+    if (isSigningInRef.current) {
+      return false;
+    }
+    isSigningInRef.current = true;
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      const result = await googleSignIn(targetEmail);
+      const signedEmail = (result.user.email || '').trim().toLowerCase();
+      if (signedEmail !== targetEmail.trim().toLowerCase()) {
+        throw new Error(
+          `Akun Google yang dipilih (${signedEmail}) tidak sama dengan ${targetEmail}. Pilih akun yang sesuai.`
+        );
+      }
+      setUser(result.user);
+      setAccessToken(result.accessToken);
+      setResetDeepLinkOpen(true);
+      return true;
+    } finally {
+      isSigningInRef.current = false;
+      setIsSigningIn(false);
+    }
+  }, []);
+
   const handleRefreshDriveAuth = useCallback(async (): Promise<string | null> => {
     setExternalError(null);
     try {
@@ -342,8 +387,15 @@ function BrankasApp() {
     return (
       <LandingAuthView
         onSignIn={(initialPass) => handleSignIn(initialPass)}
+        onVerifyGoogleForReset={handleVerifyGoogleForReset}
+        onResetPasswordAfterVerify={async (_email, newPass, canary) => {
+          await handleSetPassphrase(newPass, canary);
+        }}
         isSigningIn={isSigningIn}
         authError={authError}
+        appSettings={appSettings}
+        initialQrisOpen={!startupQrisDismissed}
+        onDismissStartupQris={() => setStartupQrisDismissed(true)}
       />
     );
   }
@@ -364,6 +416,7 @@ function BrankasApp() {
       userName={user.displayName || user.email || 'Pengguna'}
       userUid={user.uid}
       isOwner={owner}
+      appSettings={appSettings}
       files={files}
       filesLoading={filesLoading}
       customCards={customCards}
@@ -383,6 +436,15 @@ function BrankasApp() {
       onRefreshDriveAuth={handleRefreshDriveAuth}
       onFolderResolved={handleFolderResolved}
       onLogout={() => void handleLogout()}
+      initialForgotOpen={resetDeepLinkOpen}
+      onClearInitialForgot={() => {
+        setResetDeepLinkOpen(false);
+        if (typeof window !== 'undefined' && window.location.search.includes('resetVault')) {
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      }}
+      initialQrisOpen={!startupQrisDismissed}
+      onDismissStartupQris={() => setStartupQrisDismissed(true)}
     />
   );
 }

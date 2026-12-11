@@ -1,8 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   ChevronRight,
+  Coffee,
   Download,
   Eye,
   FileArchive,
@@ -34,6 +35,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import {
   computeSha256Hex,
   createPassphraseCanary,
@@ -44,6 +46,8 @@ import {
   deleteDriveFile,
   downloadEncryptedBlobFromDrive,
   DriveAuthExpiredError,
+  ensureVaultFolder,
+  uploadEncryptedBlobToDrive,
 } from '../lib/driveClient';
 import {
   calcSavingsPercent,
@@ -51,11 +55,20 @@ import {
   formatTimestampID,
 } from '../lib/formatters';
 import {
+  cacheEncryptedContainer,
+  getCachedEncryptedContainer,
+  getOfflineUploadQueue,
+  OFFLINE_QUEUE_EVENT,
+  removeOfflineUpload,
+} from '../lib/offlineVaultStore';
+import {
+  createVaultFileRecord,
   deleteVaultCardRecord,
   deleteVaultFileRecord,
   saveVaultConfig,
 } from '../lib/vaultFirestore';
 import {
+  AppSettingsRecord,
   BUILT_IN_CARDS,
   CardIconKey,
   DriveStorageQuota,
@@ -68,6 +81,7 @@ import {
   VaultFileRecord,
   VaultMenuCardDef,
 } from '../types/vault';
+import { AdminDisplaySettingsPanel } from './AdminDisplaySettingsPanel';
 import { Card3DIcon, SOLID_CARD_THEMES } from './Card3DArt';
 import { CardFolderWorkspace } from './CardFolderWorkspace';
 import { ChatGPTSettingsPopup } from './ChatGPTSettingsPopup';
@@ -79,18 +93,23 @@ import {
 } from './DecryptedContentModal';
 import { FileDetailsDrawer } from './FileDetailsDrawer';
 import { FileLongPressModal } from './FileLongPressModal';
+import { ForgotPasswordModal } from './ForgotPasswordModal';
+import { OfflineIndicator } from './OfflineIndicator';
 import { OwnerAccessPanel } from './OwnerAccessPanel';
+import { PWAInstallButton } from './PWAInstallButton';
 import { QuickVaultEntryModal } from './QuickVaultEntryModal';
+import { RegisterPricingModal } from './RegisterPricingModal';
 import { UploadPipelineModal } from './UploadPipelineModal';
 import { VaultPassphraseModal } from './VaultPassphraseModal';
 
-type ActiveSection = 'vault' | 'members' | 'security';
+type ActiveSection = 'vault' | 'members' | 'admin_settings' | 'security';
 
 interface VaultDashboardProps {
   userEmail: string;
   userName: string;
   userUid: string;
   isOwner: boolean;
+  appSettings: AppSettingsRecord;
   files: VaultFileRecord[];
   filesLoading: boolean;
   customCards: VaultCardRecord[];
@@ -113,6 +132,10 @@ interface VaultDashboardProps {
   onRefreshDriveAuth: () => Promise<string | null>;
   onFolderResolved: (folderId: string) => void;
   onLogout: () => void;
+  initialForgotOpen?: boolean;
+  onClearInitialForgot?: () => void;
+  initialQrisOpen?: boolean;
+  onDismissStartupQris?: () => void;
 }
 
 export const VaultDashboard: React.FC<VaultDashboardProps> = ({
@@ -120,6 +143,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   userName,
   userUid,
   isOwner,
+  appSettings,
   files,
   filesLoading,
   customCards,
@@ -139,13 +163,35 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   onRefreshDriveAuth,
   onFolderResolved,
   onLogout,
+  initialForgotOpen = false,
+  onClearInitialForgot,
+  initialQrisOpen = false,
+  onDismissStartupQris,
 }) => {
   const [section, setSection] = useState<ActiveSection>('vault');
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
-  const [layoutMode, setLayoutMode] = useState<'grid' | 'list'>('grid');
+  const [layoutMode, setLayoutMode] = useState<'grid' | 'list'>(appSettings.defaultCardLayout);
   const [folderViewMode, setFolderViewMode] = useState<'grid' | 'list'>('grid');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [settingsPopupOpen, setSettingsPopupOpen] = useState(false);
+  const [qrisModalOpen, setQrisModalOpen] = useState(initialQrisOpen);
+  const [forgotModalOpen, setForgotModalOpen] = useState(initialForgotOpen);
+
+  React.useEffect(() => {
+    setLayoutMode(appSettings.defaultCardLayout);
+  }, [appSettings.defaultCardLayout]);
+
+  React.useEffect(() => {
+    if (initialForgotOpen) {
+      setForgotModalOpen(true);
+    }
+  }, [initialForgotOpen]);
+
+  React.useEffect(() => {
+    if (initialQrisOpen) {
+      setQrisModalOpen(true);
+    }
+  }, [initialQrisOpen]);
 
   const [categoryFilter, setCategoryFilter] = useState<'semua' | FileCategory>('semua');
   const [searchQuery, setSearchQuery] = useState('');
@@ -172,6 +218,144 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+
+  const isOnline = useOnlineStatus();
+  const [offlineQueueCount, setOfflineQueueCount] = useState(0);
+  const [isSyncingOffline, setIsSyncingOffline] = useState(false);
+  const syncingOfflineRef = useRef(false);
+
+  const refreshOfflineQueueCount = useCallback(async () => {
+    const q = await getOfflineUploadQueue(userUid);
+    setOfflineQueueCount(q.length);
+  }, [userUid]);
+
+  useEffect(() => {
+    void refreshOfflineQueueCount();
+    const handler = () => {
+      void refreshOfflineQueueCount();
+    };
+    window.addEventListener(OFFLINE_QUEUE_EVENT, handler);
+    return () => window.removeEventListener(OFFLINE_QUEUE_EVENT, handler);
+  }, [refreshOfflineQueueCount]);
+
+  const syncOfflineQueue = useCallback(
+    async (manualTrigger = false) => {
+      if (!isOnline || syncingOfflineRef.current) return;
+      const queue = await getOfflineUploadQueue(userUid);
+      setOfflineQueueCount(queue.length);
+      if (queue.length === 0) return;
+
+      let token = accessToken;
+      if (!token) {
+        if (!manualTrigger) return;
+        token = await onRefreshDriveAuth();
+        if (!token) {
+          setStatusNotice({
+            type: 'error',
+            message: 'Hubungkan izin Google Drive untuk menyinkronkan antrean file offline.',
+          });
+          return;
+        }
+      }
+
+      syncingOfflineRef.current = true;
+      setIsSyncingOffline(true);
+      let syncedCount = 0;
+
+      try {
+        let folderId = vaultConfig?.driveFolderId || '';
+        if (!folderId) {
+          folderId = await ensureVaultFolder(token);
+          onFolderResolved(folderId);
+        }
+
+        for (const item of queue) {
+          if (!navigator.onLine) break;
+          let driveResult;
+          try {
+            driveResult = await uploadEncryptedBlobToDrive(
+              token,
+              folderId,
+              item.driveFileName,
+              item.encryptedBytes
+            );
+          } catch (err) {
+            if (err instanceof DriveAuthExpiredError) {
+              const refreshed = await onRefreshDriveAuth();
+              if (!refreshed) throw err;
+              token = refreshed;
+              folderId = vaultConfig?.driveFolderId || (await ensureVaultFolder(token));
+              driveResult = await uploadEncryptedBlobToDrive(
+                token,
+                folderId,
+                item.driveFileName,
+                item.encryptedBytes
+              );
+            } else {
+              throw err;
+            }
+          }
+
+          await createVaultFileRecord({
+            fileId: item.fileId,
+            ownerUid: item.ownerUid,
+            ownerEmail: item.ownerEmail,
+            cardId: item.cardId,
+            entryKind: item.entryKind,
+            driveFileId: driveResult.id,
+            driveFolderId: folderId,
+            driveFileName: item.driveFileName,
+            originalName: item.originalName,
+            mimeType: item.mimeType,
+            category: item.category,
+            originalSize: item.originalSize,
+            compressedSize: item.compressedSize,
+            encryptedSize: item.encryptedSize,
+            compressionAlgo: item.compressionAlgo,
+            encryptionAlgo: item.encryptionAlgo,
+            sha256: item.sha256,
+          });
+
+          await removeOfflineUpload(item.fileId);
+          syncedCount += 1;
+        }
+
+        if (syncedCount > 0) {
+          setStatusNotice({
+            type: 'success',
+            message: `Berhasil menyinkronkan ${syncedCount} file offline ke Google Drive.`,
+          });
+        }
+      } catch (err) {
+        setStatusNotice({
+          type: 'error',
+          message:
+            err instanceof Error
+              ? `Sinkronisasi offline terhenti: ${err.message}`
+              : 'Sinkronisasi antrean offline ke Google Drive gagal.',
+        });
+      } finally {
+        syncingOfflineRef.current = false;
+        setIsSyncingOffline(false);
+        await refreshOfflineQueueCount();
+      }
+    },
+    [
+      accessToken,
+      isOnline,
+      onFolderResolved,
+      onRefreshDriveAuth,
+      refreshOfflineQueueCount,
+      userUid,
+      vaultConfig?.driveFolderId,
+    ]
+  );
+
+  useEffect(() => {
+    if (isOnline && accessToken && offlineQueueCount > 0) {
+      void syncOfflineQueue(false);
+    }
+  }, [accessToken, isOnline, offlineQueueCount, syncOfflineQueue]);
 
   // Change passphrase state
   const [newPass, setNewPass] = useState('');
@@ -250,24 +434,49 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
       throw new Error('Brankas masih terkunci. Silakan masukkan kata sandi brankas.');
     }
 
-    let token = accessToken;
-    if (!token) {
-      token = await onRefreshDriveAuth();
-      if (!token) {
-        throw new Error('Izin akses Google Drive diperlukan untuk mengambil file dari Drive.');
-      }
-    }
+    const cached = await getCachedEncryptedContainer(file.fileId);
+    let encryptedBytes: Uint8Array | null = null;
 
-    let encryptedBytes: Uint8Array;
-    try {
-      encryptedBytes = await downloadEncryptedBlobFromDrive(token, file.driveFileId);
-    } catch (err) {
-      if (err instanceof DriveAuthExpiredError) {
-        const refreshed = await onRefreshDriveAuth();
-        if (!refreshed) throw err;
-        encryptedBytes = await downloadEncryptedBlobFromDrive(refreshed, file.driveFileId);
+    if (!navigator.onLine) {
+      if (cached) {
+        encryptedBytes = cached;
       } else {
-        throw err;
+        throw new Error(
+          'Perangkat sedang offline dan file ini belum pernah diunduh atau dicache di perangkat ini.'
+        );
+      }
+    } else {
+      try {
+        let token = accessToken;
+        if (!token) {
+          token = await onRefreshDriveAuth();
+        }
+        if (!token) {
+          if (cached) {
+            encryptedBytes = cached;
+          } else {
+            throw new Error('Izin akses Google Drive diperlukan untuk mengambil file dari Drive.');
+          }
+        } else {
+          try {
+            encryptedBytes = await downloadEncryptedBlobFromDrive(token, file.driveFileId);
+          } catch (err) {
+            if (err instanceof DriveAuthExpiredError) {
+              const refreshed = await onRefreshDriveAuth();
+              if (!refreshed) throw err;
+              encryptedBytes = await downloadEncryptedBlobFromDrive(refreshed, file.driveFileId);
+            } else {
+              throw err;
+            }
+          }
+          void cacheEncryptedContainer(file.fileId, encryptedBytes);
+        }
+      } catch (err) {
+        if (cached) {
+          encryptedBytes = cached;
+        } else {
+          throw err;
+        }
       }
     }
 
@@ -673,8 +882,14 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     },
     {
       id: 'members',
-      label: 'Admin Anggota (ON/OFF)',
+      label: 'Anggota Masuk',
       icon: <Users className="w-4 h-4" />,
+      show: isOwner,
+    },
+    {
+      id: 'admin_settings',
+      label: 'Tampilan & Tata Letak',
+      icon: <SlidersHorizontal className="w-4 h-4" />,
       show: isOwner,
     },
     {
@@ -700,8 +915,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col bg-white dark:bg-[#0E1420] border-r border-slate-200 dark:border-slate-800/80 shrink-0">
         <div className="h-16 px-6 flex items-center justify-between border-b border-slate-200 dark:border-slate-800/80">
-          <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white">
-            BrankasDrive
+          <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
+            {appSettings.brandTitle}
           </span>
         </div>
 
@@ -813,8 +1028,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
           />
           <aside className="relative w-64 max-w-[80vw] bg-white dark:bg-[#0E1420] h-full border-r border-slate-200 dark:border-slate-800 flex flex-col z-10">
             <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
-              <span className="font-display text-lg font-bold text-slate-900 dark:text-white">
-                BrankasDrive
+              <span className="font-display text-lg font-bold text-slate-900 dark:text-white truncate">
+                {appSettings.brandTitle}
               </span>
               <button
                 type="button"
@@ -892,7 +1107,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                 }}
                 className="font-bold text-white hover:text-emerald-100 cursor-pointer whitespace-nowrap"
               >
-                BrankasDrive
+                {appSettings.brandTitle}
               </button>
               <span aria-hidden="true">/</span>
               <span className="truncate font-medium text-white">
@@ -901,7 +1116,9 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                     ? activeCard.name
                     : 'Semua Kartu'
                   : section === 'members'
-                  ? 'Admin Anggota'
+                  ? 'Anggota Masuk'
+                  : section === 'admin_settings'
+                  ? 'Tampilan & Tata Letak'
                   : 'Kunci & Drive'}
               </span>
             </div>
@@ -982,8 +1199,83 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
               <span className="hidden sm:inline">Unggah File</span>
               <span className="sm:hidden">Unggah</span>
             </button>
+
+            <PWAInstallButton variant="topbar" />
+
+            {/* Small Coffee-Icon QRIS Button at far right of top bar */}
+            <button
+              type="button"
+              onClick={() => setQrisModalOpen(true)}
+              title="Uang Kopi · Tampilkan QRIS"
+              aria-label="Tampilkan QRIS Uang Kopi"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-bold text-amber-100 bg-amber-500/20 border border-amber-300/45 rounded-xl hover:bg-amber-500/35 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Coffee className="w-4 h-4 text-amber-300" />
+              <span className="hidden sm:inline">QRIS</span>
+            </button>
           </div>
         </header>
+
+        {/* Distinct Top Admin Command Bar (Visible ONLY to kangbas9411@gmail.com & tomyabdy@gmail.com) */}
+        {isOwner && (
+          <div className="bg-emerald-950/95 dark:bg-emerald-950/90 border-b border-emerald-500/40 px-4 sm:px-6 py-2.5 text-white">
+            <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 text-xs min-w-0">
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="font-bold tracking-wide uppercase text-emerald-300 shrink-0">
+                  Mode Admin
+                </span>
+                <span className="text-emerald-100/75 truncate font-mono">
+                  {userEmail}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSection('vault');
+                    setSelectedCardId(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                    section === 'vault'
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                      : 'bg-white/10 text-white border-white/20 hover:bg-white/20'
+                  }`}
+                >
+                  <FolderLock className="w-3.5 h-3.5" />
+                  <span>Berangkas</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSection('members')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                    section === 'members'
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                      : 'bg-white/10 text-white border-white/20 hover:bg-white/20'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Anggota Masuk ({members.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSection('admin_settings')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                    section === 'admin_settings'
+                      ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                      : 'bg-white/10 text-white border-white/20 hover:bg-white/20'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Pengaturan Tampilan &amp; Tata Letak</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Body */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
@@ -1190,7 +1482,9 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                     <div
                       className={`vault-3d-preserve ${
                         layoutMode === 'grid'
-                          ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5'
+                          ? appSettings.gridColumns === '2'
+                            ? 'grid grid-cols-1 sm:grid-cols-2 gap-5'
+                            : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5'
                           : 'grid grid-cols-1 gap-4'
                       }`}
                     >
@@ -1657,6 +1951,14 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             />
           )}
 
+          {section === 'admin_settings' && isOwner && (
+            <AdminDisplaySettingsPanel
+              adminUid={userUid}
+              adminEmail={userEmail}
+              currentSettings={appSettings}
+            />
+          )}
+
           {section === 'security' && (
             <div className="space-y-6 max-w-3xl">
               <div className="pb-5 border-b border-slate-200 dark:border-slate-800">
@@ -1722,13 +2024,22 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                           className="px-3.5 py-2 text-sm bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
                         />
                       </div>
-                      <button
-                        type="submit"
-                        disabled={isChangingPass}
-                        className="px-4 py-2 text-xs font-bold rounded-xl vault-btn-save cursor-pointer disabled:opacity-50"
-                      >
-                        {isChangingPass ? 'Menyimpan...' : 'Simpan Kata Sandi Baru'}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="submit"
+                          disabled={isChangingPass}
+                          className="px-4 py-2 text-xs font-bold rounded-xl vault-btn-save cursor-pointer disabled:opacity-50"
+                        >
+                          {isChangingPass ? 'Menyimpan...' : 'Simpan Kata Sandi Baru'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setForgotModalOpen(true)}
+                          className="px-3.5 py-2 text-xs font-semibold rounded-xl vault-btn-secondary cursor-pointer"
+                        >
+                          Lupa Sandi? Kirim Email Ubah Sandi
+                        </button>
+                      </div>
                       {passChangeMsg && (
                         <p className="text-xs text-slate-700 dark:text-slate-300">{passChangeMsg}</p>
                       )}
@@ -1794,7 +2105,9 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         onChangeLayout={setLayoutMode}
         onChangeTheme={onChangeTheme}
         onOpenMembersPanel={() => setSection('members')}
+        onOpenDisplaySettings={() => setSection('admin_settings')}
         onOpenSecurityPanel={() => setSection('security')}
+        onOpenQrisSupport={() => setQrisModalOpen(true)}
         onToggleLockVault={() => {
           if (passphrase) onLockVault();
           else setPassModalOpen(true);
@@ -1872,9 +2185,37 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             await onSetPassphrase(pass, canary);
             setPassModalOpen(false);
           }}
+          onOpenForgotPassword={() => {
+            setPassModalOpen(false);
+            setForgotModalOpen(true);
+          }}
           onCancel={() => setPassModalOpen(false)}
         />
       )}
+
+      <ForgotPasswordModal
+        open={forgotModalOpen}
+        onClose={() => {
+          setForgotModalOpen(false);
+          onClearInitialForgot?.();
+        }}
+        defaultEmail={userEmail}
+        signedInEmail={userEmail}
+        initialStep={initialForgotOpen ? 'reset' : 'email'}
+        onVerifyWithGoogle={async () => true}
+        onResetVaultPassphrase={async (newPassStr, canary) => {
+          await onSetPassphrase(newPassStr, canary);
+        }}
+      />
+
+      <RegisterPricingModal
+        open={qrisModalOpen}
+        onClose={() => {
+          setQrisModalOpen(false);
+          onDismissStartupQris?.();
+        }}
+        registeredEmail={userEmail}
+      />
 
       <DecryptedContentModal
         data={decryptedViewer}
@@ -1928,6 +2269,12 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         isBusy={isDeletingCard}
         onConfirm={() => void handleConfirmDeleteCard()}
         onCancel={() => setDeleteCardTarget(null)}
+      />
+
+      <OfflineIndicator
+        queuedCount={offlineQueueCount}
+        isSyncing={isSyncingOffline}
+        onSyncNow={() => void syncOfflineQueue(true)}
       />
     </div>
   );

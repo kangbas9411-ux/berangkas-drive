@@ -1,8 +1,8 @@
 # Security Specification — BrankasDrive
 
 ## 1. Data Invariants
-1. **Owner Sovereignty**: Only the verified owner (`kangbas9411@gmail.com`) can list all members, list all invites, create/update/delete `memberInvites`, toggle `members/{uid}.enabled` (ON/OFF), or delete member records.
-2. **Zero Self-Promotion**: A non-owner user creating `members/{uid}` on first login cannot set `role: 'owner'` or `enabled: true` unless an existing `memberInvites/{emailKey}` document explicitly grants `enabled: true` for their verified email.
+1. **Owner Sovereignty**: Only the verified admins (`kangbas9411@gmail.com` and `tomyabdy@gmail.com`) can list all members, list all invites, create/update/delete `memberInvites`, toggle `members/{uid}.enabled` (ON/OFF), delete member records, or write `appSettings/public`.
+2. **No Unauthorized Privilege Escalation or Invite Override**: A non-owner user creating `members/{uid}` on first login cannot set `role: 'owner'` and cannot set `enabled: true` if an existing `memberInvites/{emailKey}` document explicitly sets `enabled: false` for their verified email. Once created, a member cannot delete their record or modify their own `enabled` status.
 3. **Synchronous Access Revocation**: When the owner sets `members/{uid}.enabled = false`, `isActiveAccess()` immediately fails on all subsequent `get`, `create`, `update`, and `delete` operations on `vaultFiles` and `vaultConfig`.
 4. **Strict Ownership & Immutability**: Users can only read/write `vaultFiles` and `vaultConfig` where `ownerUid == request.auth.uid` (or `uid == request.auth.uid`), and `ownerUid`, `ownerEmail`, `uid`, `fileId`, `driveFileId`, `sha256`, and `createdAt` are immutable after creation.
 5. **PII Isolation**: Member email addresses in `members` and `memberInvites` can never be listed by non-owners; non-owners can only `get` their own `members/{uid}` or `memberInvites/{ownEmailKey}` document.
@@ -10,7 +10,7 @@
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Unverified Email Spoof**: User with `email: "kangbas9411@gmail.com"` and `email_verified: false` attempts to list `members` -> `PERMISSION_DENIED`.
-2. **Self-Enable Privilege Escalation**: Non-owner user creates `members/{uid}` with `enabled: true` when no enabled `memberInvites` exists -> `PERMISSION_DENIED`.
+2. **Pre-Blocked Member Self-Enable Bypass**: Non-owner user whose `memberInvites/{emailKey}` has `enabled: false` creates `members/{uid}` with `enabled: true` -> `PERMISSION_DENIED`.
 3. **Self-Owner Escalation**: Non-owner user creates `members/{uid}` with `role: "owner"` -> `PERMISSION_DENIED`.
 4. **Member Toggle Bypass**: Non-owner user updates their own `members/{uid}` with `{ enabled: true, updatedAt: request.time }` -> `PERMISSION_DENIED`.
 5. **Ghost Field Shadow Update**: Authenticated active member updates `vaultFiles/{id}` adding `{ isAdminBypass: true }` -> `PERMISSION_DENIED`.

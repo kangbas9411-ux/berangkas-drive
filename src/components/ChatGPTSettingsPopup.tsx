@@ -7,8 +7,10 @@ import {
   Lock,
   LogOut,
   Moon,
+  QrCode,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
   Unlock,
   Users,
@@ -16,6 +18,7 @@ import {
 } from 'lucide-react';
 import { formatBytes } from '../lib/formatters';
 import { DriveStorageQuota } from '../types/vault';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ChatGPTSettingsPopupProps {
   open: boolean;
@@ -32,7 +35,9 @@ interface ChatGPTSettingsPopupProps {
   onChangeLayout: (mode: 'grid' | 'list') => void;
   onChangeTheme: (mode: 'dark' | 'light') => void;
   onOpenMembersPanel: () => void;
+  onOpenDisplaySettings?: () => void;
   onOpenSecurityPanel: () => void;
+  onOpenQrisSupport?: () => void;
   onToggleLockVault: () => void;
   onRefreshDrive: () => void;
   onLogout: () => void;
@@ -54,7 +59,9 @@ export const ChatGPTSettingsPopup: React.FC<ChatGPTSettingsPopupProps> = ({
   onChangeLayout,
   onChangeTheme,
   onOpenMembersPanel,
+  onOpenDisplaySettings,
   onOpenSecurityPanel,
+  onOpenQrisSupport,
   onToggleLockVault,
   onRefreshDrive,
   onLogout,
@@ -99,29 +106,45 @@ export const ChatGPTSettingsPopup: React.FC<ChatGPTSettingsPopupProps> = ({
 
         <div className="p-3 sm:p-4 space-y-2 overflow-y-auto flex-1 text-sm">
           {/* Admin Role & Access Control */}
-          <div className="p-3 rounded-xl bg-white/80 border border-emerald-500/35 flex items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-slate-900">
-                  {isAdmin ? 'Admin Aplikasi (Pemilik)' : 'Anggota Aktif'}
-                </p>
-                <p className="text-[11px] text-slate-600 truncate font-mono">
-                  {userEmail}
-                </p>
+          <div className="p-3 rounded-xl bg-white/80 border border-emerald-500/35 space-y-2.5">
+            <div className="flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900">
+                    {isAdmin ? 'Admin Aplikasi (Pemilik)' : 'Anggota Aktif'}
+                  </p>
+                  <p className="text-[11px] text-slate-600 truncate font-mono">
+                    {userEmail}
+                  </p>
+                </div>
               </div>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenMembersPanel();
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg vault-btn-primary cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  Anggota ({activeMemberCount}/{memberCount})
+                </button>
+              )}
             </div>
-            {isAdmin && (
+
+            {isAdmin && onOpenDisplaySettings && (
               <button
                 type="button"
                 onClick={() => {
                   onClose();
-                  onOpenMembersPanel();
+                  onOpenDisplaySettings();
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg vault-btn-primary cursor-pointer whitespace-nowrap shrink-0"
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg vault-btn-secondary cursor-pointer"
               >
-                <Users className="w-3.5 h-3.5" />
-                Anggota ({activeMemberCount}/{memberCount})
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Edit Tampilan &amp; Tata Letak</span>
               </button>
             )}
           </div>
@@ -264,6 +287,34 @@ export const ChatGPTSettingsPopup: React.FC<ChatGPTSettingsPopupProps> = ({
               Segarkan
             </button>
           </div>
+
+          {onOpenQrisSupport && (
+            <div className="px-3 py-2.5 rounded-xl bg-white/65 border border-emerald-500/25 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <QrCode className="w-4 h-4 text-emerald-800 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-slate-900 truncate">
+                    Dukungan QRIS
+                  </p>
+                  <p className="text-[11px] text-slate-600 truncate">
+                    Seikhlasnya untuk BrankasDrive
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenQrisSupport();
+                }}
+                className="px-2.5 py-1.5 text-xs font-semibold rounded-lg vault-btn-save cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                Lihat QRIS
+              </button>
+            </div>
+          )}
+
+          <PWAInstallButton variant="menu" />
         </div>
 
         {/* Footer Logout */}

@@ -52,21 +52,20 @@ export const PendingAccessView: React.FC<PendingAccessViewProps> = ({
 
           <div>
             <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100 mb-2">
-              Akun Belum Aktif · Perlu Pendaftaran
+              Akses Akun Sedang Dibatasi
             </h1>
 
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
               Halo <span className="font-medium text-slate-900 dark:text-slate-100">{displayName}</span>, akun Anda (
-              <span className="font-mono text-xs text-slate-800 dark:text-slate-200">{userEmail}</span>) telah tercatat,
-              namun akses aplikasi masih dalam status <span className="font-semibold">OFF</span> sebelum pendaftaran
-              diselesaikan.
+              <span className="font-mono text-xs text-slate-800 dark:text-slate-200">{userEmail}</span>) saat ini
+              belum dapat mengakses ruang brankas.
             </p>
           </div>
 
           <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-                Biaya Pendaftaran Akses Penuh
+                Dukungan BrankasDrive (QRIS)
               </p>
               <p className="font-display text-2xl font-extrabold text-slate-900 dark:text-white tabular-nums">
                 {REGISTRATION_PRICE_LABEL}
@@ -78,7 +77,7 @@ export const PendingAccessView: React.FC<PendingAccessViewProps> = ({
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-bold rounded-xl vault-btn-save cursor-pointer whitespace-nowrap shrink-0"
             >
               <UserPlus className="w-4 h-4" />
-              <span>Daftar · {REGISTRATION_PRICE_LABEL}</span>
+              <span>QRIS · {REGISTRATION_PRICE_LABEL}</span>
             </button>
           </div>
 
@@ -87,20 +86,18 @@ export const PendingAccessView: React.FC<PendingAccessViewProps> = ({
               <Clock className="w-4 h-4 text-slate-500 dark:text-slate-400 mt-0.5 shrink-0" />
               <div className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                 <p className="font-medium text-slate-800 dark:text-slate-200 mb-1">
-                  Menunggu Konfirmasi &amp; Aktivasi Admin
+                  Butuh Bantuan Akses?
                 </p>
                 <p>
-                  Tekan tombol <span className="font-semibold">Daftar</span> di atas untuk melihat rincian
-                  pembayaran {REGISTRATION_PRICE_LABEL}, lalu hubungi admin ({OWNER_EMAIL}) agar sakelar akses
-                  diubah ke <span className="font-semibold text-emerald-600 dark:text-emerald-400">ON</span>. Halaman
-                  ini akan terbuka otomatis begitu diaktifkan.
+                  Silakan hubungi tim dukungan melalui <span className="font-mono">admin@kangbas.my.id</span> atau{' '}
+                  <span className="font-mono">{OWNER_EMAIL}</span> untuk pemulihan akses akun Anda.
                 </p>
               </div>
             </div>
           </div>
 
           <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-            <span>Status: Nonaktif (OFF)</span>
+            <span>Status: Terbatas</span>
             <button
               type="button"
               onClick={onLogout}
