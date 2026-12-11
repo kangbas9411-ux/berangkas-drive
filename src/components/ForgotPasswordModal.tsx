@@ -153,8 +153,19 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
     }
   };
 
+  const isInIframe =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
+
   return (
     <div
+      data-guest-modal="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-emerald-950/55 backdrop-blur-xs p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
@@ -278,8 +289,18 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
               )}
 
               {error && (
-                <div className="p-2.5 rounded-xl bg-red-50 border border-red-300 text-xs text-red-800">
-                  {error}
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-2">
+                  <p>{error}</p>
+                  {isInIframe && (
+                    <a
+                      href={typeof window !== 'undefined' ? window.location.href : '#'}
+                      target="_top"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center w-full px-3 py-1.5 text-xs font-semibold rounded-lg bg-white border border-amber-400 text-amber-950 hover:bg-amber-100"
+                    >
+                      Buka di Tab Penuh Chrome
+                    </a>
+                  )}
                 </div>
               )}
             </form>
@@ -355,7 +376,7 @@ export const ForgotPasswordModal: React.FC<ForgotPasswordModalProps> = ({
               </div>
 
               {error && (
-                <div className="p-2.5 rounded-xl bg-red-50 border border-red-300 text-xs text-red-800">
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950">
                   {error}
                 </div>
               )}

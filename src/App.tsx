@@ -7,7 +7,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   getCachedAccessToken,
+  getGoogleSignInErrorInfo,
   googleSignIn,
+  GoogleSignInResult,
   initAuth,
   logout,
   refreshDriveToken,
@@ -246,9 +248,13 @@ function BrankasApp() {
   }, [accessToken, hasActiveAccess]);
 
   const handleSignIn = useCallback(
-    async (initialPassphrase?: string, emailHint?: string): Promise<boolean> => {
+    async (initialPassphrase?: string, emailHint?: string): Promise<GoogleSignInResult> => {
       if (isSigningInRef.current) {
-        return false;
+        return {
+          ok: false,
+          errorCode: 'auth/in-progress',
+          errorMessage: 'Proses login Google sedang berjalan. Tunggu sebentar...',
+        };
       }
       isSigningInRef.current = true;
       setIsSigningIn(true);
@@ -258,31 +264,24 @@ function BrankasApp() {
         const result = await googleSignIn(emailHint);
         setUser(result.user);
         setAccessToken(result.accessToken);
-        return true;
-    } catch (err: unknown) {
-      pendingPassphraseRef.current = null;
-      const code = (err as { code?: string })?.code;
-      if (code === 'auth/popup-closed-by-user') {
-        setAuthError(
-          'Popup login Google ditutup sebelum selesai. Pastikan popup tidak terblokir atau coba klik 1 kali lagi.'
-        );
-      } else if (code === 'auth/cancelled-popup-request') {
-        setAuthError(
-          'Permintaan login sebelumnya dibatalkan karena klik berulang. Klik 1 kali saja untuk masuk.'
-        );
-      } else if (code === 'auth/popup-blocked') {
-        setAuthError('Popup diblokir browser. Izinkan popup untuk masuk dengan Google.');
-      } else if (code === 'auth/unauthorized-domain') {
-        setAuthError(null);
-      } else {
-        setAuthError(null);
+        return { ok: true };
+      } catch (err: unknown) {
+        pendingPassphraseRef.current = null;
+        const info = getGoogleSignInErrorInfo(err);
+        setAuthError(info.message);
+        return {
+          ok: false,
+          errorCode: info.code,
+          errorMessage: info.message,
+          hostname: info.hostname,
+        };
+      } finally {
+        isSigningInRef.current = false;
+        setIsSigningIn(false);
       }
-      return false;
-    } finally {
-      isSigningInRef.current = false;
-      setIsSigningIn(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   const handleVerifyGoogleForReset = useCallback(async (targetEmail: string): Promise<boolean> => {
     if (isSigningInRef.current) {
@@ -303,6 +302,9 @@ function BrankasApp() {
       setAccessToken(result.accessToken);
       setResetDeepLinkOpen(true);
       return true;
+    } catch (err: unknown) {
+      const info = getGoogleSignInErrorInfo(err);
+      throw new Error(info.message);
     } finally {
       isSigningInRef.current = false;
       setIsSigningIn(false);
@@ -410,6 +412,7 @@ function BrankasApp() {
         onRequestGoogleSignIn={(emailHint, initialPass) =>
           handleSignIn(initialPass, emailHint)
         }
+        onVerifyGoogleForReset={handleVerifyGoogleForReset}
         isSigningIn={isSigningIn}
         initialForgotOpen={resetDeepLinkOpen}
         onClearInitialForgot={() => {

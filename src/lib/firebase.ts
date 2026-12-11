@@ -20,6 +20,8 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 // Primary Firebase App (Firestore + Auth for app database)
 const app = initializeApp(firebaseConfig);
+export const ACTIVE_FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const DRIVE_FIREBASE_PROJECT_ID = 'gen-lang-client-0307442731';
 
 function createOfflineReadyFirestore(): Firestore {
   try {
@@ -170,8 +172,9 @@ export async function refreshDriveToken(loginHint?: string): Promise<string> {
         );
       }
       if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location?.hostname : '';
         throw new Error(
-          'Izin akses Google Drive belum tersedia pada alamat browser ini. Silakan buka langsung melalui domain utama aplikasi.'
+          `Domain${host ? ` "${host}"` : ''} belum didaftarkan di Authorized Domains proyek Firebase Drive (${DRIVE_FIREBASE_PROJECT_ID}).`
         );
       }
       throw err instanceof Error
@@ -190,6 +193,86 @@ export async function logout(): Promise<void> {
   await Promise.allSettled([auth.signOut(), driveAuth.signOut()]);
 }
 
+export interface GoogleSignInResult {
+  ok: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+  hostname?: string;
+}
+
+export function getGoogleSignInErrorInfo(err: unknown): {
+  code?: string;
+  message: string;
+  hostname?: string;
+} {
+  const code = (err as { code?: string })?.code;
+  const hostname =
+    typeof window !== 'undefined' && window.location?.hostname
+      ? window.location.hostname
+      : undefined;
+
+  if (code === 'auth/popup-closed-by-user') {
+    return {
+      code,
+      hostname,
+      message:
+        'Jendela login Google ditutup sebelum selesai. Klik tombol Masuk dengan Google lagi untuk melanjutkan.',
+    };
+  }
+  if (code === 'auth/cancelled-popup-request') {
+    return {
+      code,
+      hostname,
+      message:
+        'Permintaan login sebelumnya dibatalkan karena klik ganda. Klik 1 kali saja tombol Masuk dengan Google.',
+    };
+  }
+  if (code === 'auth/popup-blocked') {
+    return {
+      code,
+      hostname,
+      message:
+        'Browser memblokir popup login Google. Izinkan popup di Chrome atau buka aplikasi di tab penuh lalu coba lagi.',
+    };
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return {
+      code,
+      hostname,
+      message: hostname
+        ? `Domain "${hostname}" belum terdaftar di Authorized Domains proyek Firebase aktif (${ACTIVE_FIREBASE_PROJECT_ID}), bukan brangkas-pribadi-pro.`
+        : `Domain ini belum terdaftar di Authorized Domains proyek Firebase aktif (${ACTIVE_FIREBASE_PROJECT_ID}).`,
+    };
+  }
+  if (code === 'auth/network-request-failed') {
+    return {
+      code,
+      hostname,
+      message: 'Koneksi internet terganggu atau diblokir. Periksa jaringan Anda lalu coba lagi.',
+    };
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return {
+      code,
+      hostname,
+      message: 'Metode Login Google belum diaktifkan pada proyek Firebase Authentication ini.',
+    };
+  }
+  if (err instanceof Error && err.message && !err.message.includes('Firebase:')) {
+    return {
+      code,
+      hostname,
+      message: err.message,
+    };
+  }
+  return {
+    code,
+    hostname,
+    message:
+      'Browser atau frame halaman membatasi popup login Google. Jika dibuka di dalam frame, buka langsung di tab penuh lalu coba lagi.',
+  };
+}
+
 export async function requestPasswordResetEmail(email: string): Promise<{
   status: 'sent' | 'google_only';
   message: string;
@@ -202,18 +285,31 @@ export async function requestPasswordResetEmail(email: string): Promise<{
   const origin =
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
-      : 'https://kangbas.my.id';
+      : `https://${firebaseConfig.authDomain}`;
 
   const continueUrl = `${origin}/?resetVault=1&email=${encodeURIComponent(normalized)}`;
 
   try {
-    await sendPasswordResetEmail(auth, normalized, {
-      url: continueUrl,
-      handleCodeInApp: false,
-    });
+    try {
+      await sendPasswordResetEmail(auth, normalized, {
+        url: continueUrl,
+        handleCodeInApp: false,
+      });
+    } catch (continueErr: unknown) {
+      const continueCode = (continueErr as { code?: string })?.code;
+      if (
+        continueCode === 'auth/unauthorized-continue-uri' ||
+        continueCode === 'auth/invalid-continue-uri'
+      ) {
+        await sendPasswordResetEmail(auth, normalized);
+      } else {
+        throw continueErr;
+      }
+    }
+
     return {
       status: 'sent',
-      message: `Pesan email untuk ubah kata sandi telah dikirim ke ${normalized}. Silakan buka Kotak Masuk atau folder Spam Gmail Anda lalu klik tautan di dalamnya.`,
+      message: `Permintaan ubah kata sandi telah diproses untuk ${normalized}. Jika akun memakai sandi email, periksa Kotak Masuk/Spam Gmail. Atau klik tombol Verifikasi Akun Google di bawah untuk langsung mengganti Kata Sandi Brankas.`,
     };
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code;
@@ -221,17 +317,24 @@ export async function requestPasswordResetEmail(email: string): Promise<{
       throw new Error('Format alamat email tidak valid.');
     }
     if (code === 'auth/too-many-requests') {
-      throw new Error('Terlalu banyak permintaan ubah sandi. Silakan tunggu beberapa menit sebelum mencoba lagi.');
+      throw new Error(
+        'Terlalu banyak permintaan ubah sandi. Silakan tunggu beberapa menit sebelum mencoba lagi.'
+      );
     }
-    if (code === 'auth/operation-not-allowed' || code === 'auth/user-not-found') {
+    if (
+      code === 'auth/operation-not-allowed' ||
+      code === 'auth/user-not-found' ||
+      code === 'auth/unauthorized-continue-uri' ||
+      code === 'auth/invalid-continue-uri'
+    ) {
       return {
         status: 'google_only',
         message: `Akun ${normalized} terhubung melalui Login Google. Klik tombol verifikasi Google di bawah untuk membuktikan kepemilikan email ${normalized} dan langsung mengatur Kata Sandi Brankas baru.`,
       };
     }
-    throw err instanceof Error
-      ? err
-      : new Error('Gagal mengirim permintaan ubah kata sandi ke email.');
+    throw new Error(
+      'Tidak dapat mengirim email reset saat ini. Silakan klik verifikasi akun Google di bawah untuk langsung mengganti Kata Sandi Brankas.'
+    );
   }
 }
 

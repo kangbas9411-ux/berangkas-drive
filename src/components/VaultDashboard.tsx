@@ -51,6 +51,10 @@ import {
   uploadEncryptedBlobToDrive,
 } from '../lib/driveClient';
 import {
+  ACTIVE_FIREBASE_PROJECT_ID,
+  type GoogleSignInResult,
+} from '../lib/firebase';
+import {
   calcSavingsPercent,
   formatBytes,
   formatTimestampID,
@@ -135,7 +139,11 @@ interface VaultDashboardProps {
   onRefreshDriveAuth: () => Promise<string | null>;
   onFolderResolved: (folderId: string) => void;
   onLogout: () => void;
-  onRequestGoogleSignIn?: (emailHint?: string, initialPassphrase?: string) => Promise<boolean>;
+  onRequestGoogleSignIn?: (
+    emailHint?: string,
+    initialPassphrase?: string
+  ) => Promise<GoogleSignInResult>;
+  onVerifyGoogleForReset?: (targetEmail: string) => Promise<boolean>;
   isSigningIn?: boolean;
   initialForgotOpen?: boolean;
   onClearInitialForgot?: () => void;
@@ -170,6 +178,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   onFolderResolved,
   onLogout,
   onRequestGoogleSignIn,
+  onVerifyGoogleForReset,
   isSigningIn = false,
   initialForgotOpen = false,
   onClearInitialForgot,
@@ -188,7 +197,12 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
-  const [loginHintMsg, setLoginHintMsg] = useState<string | null>(null);
+  const [loginFeedback, setLoginFeedback] = useState<{
+    message: string;
+    code?: string;
+    hostname?: string;
+  } | null>(null);
+  const [copiedLoginDomain, setCopiedLoginDomain] = useState(false);
 
   React.useEffect(() => {
     setLayoutMode(appSettings.defaultCardLayout);
@@ -1215,7 +1229,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                 type="button"
                 data-guest-allow="true"
                 onClick={() => {
-                  setLoginHintMsg(null);
+                  setLoginFeedback(null);
+                  setCopiedLoginDomain(false);
                   setLoginModalOpen(true);
                 }}
                 disabled={isSigningIn}
@@ -2257,10 +2272,10 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
           setForgotModalOpen(false);
           onClearInitialForgot?.();
         }}
-        defaultEmail={userEmail}
+        defaultEmail={userEmail || loginEmail}
         signedInEmail={userEmail}
         initialStep={initialForgotOpen ? 'reset' : 'email'}
-        onVerifyWithGoogle={async () => true}
+        onVerifyWithGoogle={isGuest ? onVerifyGoogleForReset : async () => true}
         onResetVaultPassphrase={async (newPassStr, canary) => {
           await onSetPassphrase(newPassStr, canary);
         }}
@@ -2314,20 +2329,27 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                setLoginHintMsg(null);
+                setLoginFeedback(null);
+                setCopiedLoginDomain(false);
                 if (loginPassword.length > 0 && loginPassword.length < 8) {
-                  setLoginHintMsg('Kata sandi brankas minimal 8 karakter (atau kosongkan dulu).');
+                  setLoginFeedback({
+                    message: 'Kata sandi brankas minimal 8 karakter (atau kosongkan dulu).',
+                  });
                   return;
                 }
                 const hint = loginEmail.trim() || undefined;
                 const pass = loginPassword.length >= 8 ? loginPassword : undefined;
-                void onRequestGoogleSignIn(hint, pass).then((ok) => {
-                  if (ok) {
+                void onRequestGoogleSignIn(hint, pass).then((res) => {
+                  if (res.ok) {
                     setLoginModalOpen(false);
                   } else {
-                    setLoginHintMsg(
-                      'Pastikan Anda memilih akun Google yang sudah diaktifkan admin (atau akun admin).'
-                    );
+                    setLoginFeedback({
+                      message:
+                        res.errorMessage ||
+                        'Login Google belum dapat diselesaikan di jendela ini. Silakan coba lagi.',
+                      code: res.errorCode,
+                      hostname: res.hostname,
+                    });
                   }
                 });
               }}
@@ -2346,7 +2368,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                   value={loginEmail}
                   onChange={(e) => {
                     setLoginEmail(e.target.value);
-                    setLoginHintMsg(null);
+                    setLoginFeedback(null);
                   }}
                   placeholder="nama@gmail.com"
                   autoComplete="email"
@@ -2380,7 +2402,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                     value={loginPassword}
                     onChange={(e) => {
                       setLoginPassword(e.target.value);
-                      setLoginHintMsg(null);
+                      setLoginFeedback(null);
                     }}
                     placeholder="Masukkan kata sandi brankas (min. 8 karakter)"
                     autoComplete="current-password"
@@ -2401,31 +2423,89 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                 </div>
               </div>
 
-              {loginHintMsg && (
-                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950">
-                  {loginHintMsg}
+              {loginFeedback && (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-2 leading-relaxed">
+                  <p>{loginFeedback.message}</p>
+                  {loginFeedback.code === 'auth/unauthorized-domain' && loginFeedback.hostname && (
+                    <div className="space-y-1.5 pt-0.5">
+                      <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-white border border-amber-300">
+                        <span className="font-mono text-[11px] text-slate-900 truncate">
+                          {loginFeedback.hostname}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (loginFeedback.hostname && navigator.clipboard) {
+                              void navigator.clipboard
+                                .writeText(loginFeedback.hostname)
+                                .then(() => setCopiedLoginDomain(true));
+                            }
+                          }}
+                          className="text-[11px] font-bold text-emerald-800 hover:underline shrink-0 cursor-pointer"
+                        >
+                          {copiedLoginDomain ? 'Tersalin ✓' : 'Salin Domain'}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-amber-900">
+                        Proyek Firebase aktif aplikasi ini adalah{' '}
+                        <strong className="font-mono">{ACTIVE_FIREBASE_PROJECT_ID}</strong>. Tambahkan domain di atas ke{' '}
+                        <strong>Authentication → Settings → Authorized domains</strong> di proyek tersebut.
+                      </p>
+                      <a
+                        href={`https://console.firebase.google.com/project/${ACTIVE_FIREBASE_PROJECT_ID}/authentication/settings?hl=id`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center w-full px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-700 text-white hover:bg-emerald-800"
+                      >
+                        Buka Pengaturan Domain Proyek ({ACTIVE_FIREBASE_PROJECT_ID})
+                      </a>
+                    </div>
+                  )}
+                  {typeof window !== 'undefined' &&
+                    (() => {
+                      try {
+                        return window.self !== window.top;
+                      } catch {
+                        return true;
+                      }
+                    })() && (
+                      <a
+                        href={typeof window !== 'undefined' ? window.location.href : '#'}
+                        target="_top"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center w-full px-3 py-1.5 text-xs font-semibold rounded-lg bg-white border border-amber-400 text-amber-950 hover:bg-amber-100"
+                      >
+                        Buka di Tab Penuh Chrome
+                      </a>
+                    )}
                 </div>
               )}
 
               <div className="w-full [&>.gsi-material-button]:w-full pt-1">
                 <GoogleSignInButton
                   onClick={() => {
-                    setLoginHintMsg(null);
+                    setLoginFeedback(null);
+                    setCopiedLoginDomain(false);
                     if (loginPassword.length > 0 && loginPassword.length < 8) {
-                      setLoginHintMsg(
-                        'Kata sandi brankas minimal 8 karakter (atau kosongkan dulu).'
-                      );
+                      setLoginFeedback({
+                        message:
+                          'Kata sandi brankas minimal 8 karakter (atau kosongkan dulu).',
+                      });
                       return;
                     }
                     const hint = loginEmail.trim() || undefined;
                     const pass = loginPassword.length >= 8 ? loginPassword : undefined;
-                    void onRequestGoogleSignIn(hint, pass).then((ok) => {
-                      if (ok) {
+                    void onRequestGoogleSignIn(hint, pass).then((res) => {
+                      if (res.ok) {
                         setLoginModalOpen(false);
                       } else {
-                        setLoginHintMsg(
-                          'Pastikan Anda memilih akun Google yang sudah diaktifkan admin (atau akun admin).'
-                        );
+                        setLoginFeedback({
+                          message:
+                            res.errorMessage ||
+                            'Login Google belum dapat diselesaikan di jendela ini. Silakan coba lagi.',
+                          code: res.errorCode,
+                          hostname: res.hostname,
+                        });
                       }
                     });
                   }}
