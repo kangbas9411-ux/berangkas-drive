@@ -251,6 +251,230 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   const [isSyncingOffline, setIsSyncingOffline] = useState(false);
   const syncingOfflineRef = useRef(false);
 
+  // Synced browser/hardware Back button navigation (modals -> cards/sections -> Beranda)
+  const sectionRef = useRef<ActiveSection>(section);
+  sectionRef.current = section;
+  const selectedCardIdRef = useRef<string | null>(selectedCardId);
+  selectedCardIdRef.current = selectedCardId;
+
+  const anyOverlayOpen = Boolean(
+    decryptedViewer ||
+      deleteTarget ||
+      deleteCardTarget ||
+      longPressTarget ||
+      selectedFile ||
+      uploadOpen ||
+      quickEntryOpen ||
+      createCardOpen ||
+      forgotModalOpen ||
+      passModalOpen ||
+      qrisModalOpen ||
+      loginModalOpen ||
+      settingsPopupOpen ||
+      mobileMenuOpen
+  );
+
+  const modalStateRef = useRef({
+    decryptedViewer: Boolean(decryptedViewer),
+    deleteTarget: Boolean(deleteTarget),
+    deleteCardTarget: Boolean(deleteCardTarget),
+    longPressTarget: Boolean(longPressTarget),
+    selectedFile: Boolean(selectedFile),
+    uploadOpen,
+    quickEntryOpen,
+    createCardOpen,
+    forgotModalOpen,
+    passModalOpen,
+    qrisModalOpen,
+    loginModalOpen,
+    settingsPopupOpen,
+    mobileMenuOpen,
+  });
+  modalStateRef.current = {
+    decryptedViewer: Boolean(decryptedViewer),
+    deleteTarget: Boolean(deleteTarget),
+    deleteCardTarget: Boolean(deleteCardTarget),
+    longPressTarget: Boolean(longPressTarget),
+    selectedFile: Boolean(selectedFile),
+    uploadOpen,
+    quickEntryOpen,
+    createCardOpen,
+    forgotModalOpen,
+    passModalOpen,
+    qrisModalOpen,
+    loginModalOpen,
+    settingsPopupOpen,
+    mobileMenuOpen,
+  };
+
+  const modalHistoryPushedRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (anyOverlayOpen && !modalHistoryPushedRef.current) {
+      modalHistoryPushedRef.current = true;
+      window.history.pushState({ brankasNav: true, layer: 'modal' }, '');
+    } else if (!anyOverlayOpen && modalHistoryPushedRef.current) {
+      modalHistoryPushedRef.current = false;
+      if (window.history.state?.brankasNav === true && window.history.state?.layer === 'modal') {
+        window.history.back();
+      }
+    }
+  }, [anyOverlayOpen]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = (event: PopStateEvent) => {
+      const m = modalStateRef.current;
+      const hadOpenModal =
+        m.decryptedViewer ||
+        m.deleteTarget ||
+        m.deleteCardTarget ||
+        m.longPressTarget ||
+        m.selectedFile ||
+        m.uploadOpen ||
+        m.quickEntryOpen ||
+        m.createCardOpen ||
+        m.forgotModalOpen ||
+        m.passModalOpen ||
+        m.qrisModalOpen ||
+        m.loginModalOpen ||
+        m.settingsPopupOpen ||
+        m.mobileMenuOpen;
+
+      if (hadOpenModal) {
+        modalHistoryPushedRef.current = false;
+        if (m.decryptedViewer) {
+          setDecryptedViewer(null);
+          return;
+        }
+        if (m.deleteTarget) {
+          setDeleteTarget(null);
+          return;
+        }
+        if (m.deleteCardTarget) {
+          setDeleteCardTarget(null);
+          return;
+        }
+        if (m.longPressTarget) {
+          setLongPressTarget(null);
+          return;
+        }
+        if (m.selectedFile) {
+          setSelectedFile(null);
+          return;
+        }
+        if (m.uploadOpen) {
+          setUploadOpen(false);
+          return;
+        }
+        if (m.quickEntryOpen) {
+          setQuickEntryOpen(false);
+          return;
+        }
+        if (m.createCardOpen) {
+          setCreateCardOpen(false);
+          setEditingCard(null);
+          return;
+        }
+        if (m.forgotModalOpen) {
+          setForgotModalOpen(false);
+          onClearInitialForgot?.();
+          return;
+        }
+        if (m.passModalOpen) {
+          setPassModalOpen(false);
+          return;
+        }
+        if (m.qrisModalOpen) {
+          setQrisModalOpen(false);
+          onDismissStartupQris?.();
+          return;
+        }
+        if (m.loginModalOpen) {
+          setLoginModalOpen(false);
+          return;
+        }
+        if (m.settingsPopupOpen) {
+          setSettingsPopupOpen(false);
+          return;
+        }
+        if (m.mobileMenuOpen) {
+          setMobileMenuOpen(false);
+          return;
+        }
+      }
+
+      const st = event.state as { brankasNav?: boolean; layer?: string; detail?: string } | null;
+      if (st?.brankasNav) {
+        if (st.layer === 'card' && st.detail) {
+          setSection('vault');
+          setSelectedCardId(st.detail);
+          return;
+        }
+        if (st.layer === 'section' && st.detail) {
+          setSelectedCardId(null);
+          setSection(st.detail as ActiveSection);
+          return;
+        }
+      }
+
+      if (selectedCardIdRef.current !== null) {
+        setSelectedCardId(null);
+        setSection('vault');
+      } else if (sectionRef.current !== 'vault') {
+        setSection('vault');
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [onClearInitialForgot, onDismissStartupQris]);
+
+  const openCard = useCallback((cardId: string) => {
+    setSection('vault');
+    if (selectedCardIdRef.current !== cardId) {
+      setSelectedCardId(cardId);
+      if (typeof window !== 'undefined') {
+        window.history.pushState({ brankasNav: true, layer: 'card', detail: cardId }, '');
+      }
+    }
+  }, []);
+
+  const openSection = useCallback((nextSection: ActiveSection) => {
+    setSelectedCardId(null);
+    if (nextSection === 'vault') {
+      setSection('vault');
+      return;
+    }
+    if (sectionRef.current !== nextSection) {
+      setSection(nextSection);
+      if (typeof window !== 'undefined') {
+        window.history.pushState(
+          { brankasNav: true, layer: 'section', detail: nextSection },
+          ''
+        );
+      }
+    }
+  }, []);
+
+  const goHome = useCallback(() => {
+    setSection('vault');
+    setSelectedCardId(null);
+  }, []);
+
+  const goBackFromCard = useCallback(() => {
+    if (
+      typeof window !== 'undefined' &&
+      window.history.state?.brankasNav === true &&
+      window.history.state?.layer === 'card'
+    ) {
+      window.history.back();
+      return;
+    }
+    setSelectedCardId(null);
+  }, []);
+
   const refreshOfflineQueueCount = useCallback(async () => {
     if (isGuest || !userUid || userUid === 'guest') {
       setOfflineQueueCount(0);
@@ -982,10 +1206,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => {
-                    setSection(item.id);
-                    if (item.id === 'vault') setSelectedCardId(null);
-                  }}
+                  onClick={() => openSection(item.id)}
                   className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     active
                       ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
@@ -1018,10 +1239,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                   <button
                     key={card.cardId}
                     type="button"
-                    onClick={() => {
-                      setSection('vault');
-                      setSelectedCardId(card.cardId);
-                    }}
+                    onClick={() => openCard(card.cardId)}
                     className={`w-full flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                       active
                         ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
@@ -1101,8 +1319,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => {
-                      setSection(item.id);
-                      if (item.id === 'vault') setSelectedCardId(null);
+                      openSection(item.id);
                       setMobileMenuOpen(false);
                     }}
                     className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium cursor-pointer ${
@@ -1154,10 +1371,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             <div className="flex items-center gap-2 text-sm text-white/85 truncate">
               <button
                 type="button"
-                onClick={() => {
-                  setSection('vault');
-                  setSelectedCardId(null);
-                }}
+                onClick={goHome}
                 className="font-bold text-white hover:text-emerald-100 cursor-pointer whitespace-nowrap"
               >
                 {appSettings.brandTitle}
@@ -1306,10 +1520,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setSection('vault');
-                    setSelectedCardId(null);
-                  }}
+                  onClick={goHome}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                     section === 'vault'
                       ? 'bg-emerald-500 text-slate-950 border-emerald-300'
@@ -1322,7 +1533,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setSection('members')}
+                  onClick={() => openSection('members')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                     section === 'members'
                       ? 'bg-emerald-500 text-slate-950 border-emerald-300'
@@ -1335,7 +1546,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setSection('admin_settings')}
+                  onClick={() => openSection('admin_settings')}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                     section === 'admin_settings'
                       ? 'bg-emerald-500 text-slate-950 border-emerald-300'
@@ -1589,13 +1800,13 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                             <div className="pointer-events-none absolute inset-x-4 top-1 h-[2px] rounded-full bg-white/30" />
 
                             <div
-                              onClick={() => setSelectedCardId(card.cardId)}
+                              onClick={() => openCard(card.cardId)}
                               role="button"
                               tabIndex={0}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault();
-                                  setSelectedCardId(card.cardId);
+                                  openCard(card.cardId);
                                 }
                               }}
                               className={`cursor-pointer focus:outline-none ${
@@ -1670,7 +1881,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                                 )}
                                 <button
                                   type="button"
-                                  onClick={() => setSelectedCardId(card.cardId)}
+                                  onClick={() => openCard(card.cardId)}
                                   className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-slate-900 bg-white hover:bg-slate-100 rounded-xl shadow-[0_2px_0_rgba(0,0,0,0.2)] cursor-pointer"
                                 >
                                   <span>Buka</span>
@@ -1996,7 +2207,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                   searchQuery={searchQuery}
                   onChangeSearchQuery={setSearchQuery}
                   downloadingId={downloadingId}
-                  onBack={() => setSelectedCardId(null)}
+                  onBack={goBackFromCard}
                   onOpenQuickEntry={() => {
                     if (!passphrase) setPassModalOpen(true);
                     else setQuickEntryOpen(true);
@@ -2177,9 +2388,9 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         driveQuota={driveQuota}
         onChangeLayout={setLayoutMode}
         onChangeTheme={onChangeTheme}
-        onOpenMembersPanel={() => setSection('members')}
-        onOpenDisplaySettings={() => setSection('admin_settings')}
-        onOpenSecurityPanel={() => setSection('security')}
+        onOpenMembersPanel={() => openSection('members')}
+        onOpenDisplaySettings={() => openSection('admin_settings')}
+        onOpenSecurityPanel={() => openSection('security')}
         onOpenQrisSupport={() => setQrisModalOpen(true)}
         onToggleLockVault={() => {
           if (passphrase) onLockVault();
@@ -2382,7 +2593,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                     htmlFor="guest-login-password"
                     className="block text-xs font-semibold text-slate-800"
                   >
-                    Kata Sandi Brankas
+                    Kata Sandi Brankas (opsional)
                   </label>
                   <button
                     type="button"
@@ -2404,7 +2615,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                       setLoginPassword(e.target.value);
                       setLoginFeedback(null);
                     }}
-                    placeholder="Masukkan kata sandi brankas (min. 8 karakter)"
+                    placeholder="Kosongkan agar terbuka otomatis dengan akun"
                     autoComplete="current-password"
                     className="w-full px-3 py-2 pr-9 text-sm bg-white border border-emerald-600/35 text-slate-900 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
                   />

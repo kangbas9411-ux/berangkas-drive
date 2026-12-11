@@ -14,10 +14,17 @@ import {
   logout,
   refreshDriveToken,
 } from './lib/firebase';
-import { createPassphraseCanary, verifyPassphraseCanary } from './lib/cryptoVault';
+import {
+  createPassphraseCanary,
+  deriveAccountVaultKey,
+  unwrapSessionPassphrase,
+  verifyPassphraseCanary,
+  wrapSessionPassphrase,
+} from './lib/cryptoVault';
 import { fetchDriveQuota } from './lib/driveClient';
 import {
   getVaultConfig,
+  hasAnyVaultFiles,
   isOwnerEmail,
   saveVaultConfig,
   subscribeAllMembers,
@@ -182,9 +189,31 @@ function BrankasApp() {
     getVaultConfig(user.uid)
       .then(async (cfg) => {
         setVaultConfig(cfg);
+        const accountKey = await deriveAccountVaultKey(user.uid, user.email || '');
+        const storageKey = `brankas_vault_key_${user.uid}`;
         const pendingPass = pendingPassphraseRef.current;
+        pendingPassphraseRef.current = null;
+
+        const activateAccountKey = async (driveFolderId = '') => {
+          const canary = await createPassphraseCanary(accountKey);
+          await saveVaultConfig(
+            user.uid,
+            canary.canaryCiphertext,
+            canary.canarySalt,
+            canary.canaryIv,
+            driveFolderId
+          );
+          const updatedCfg = await getVaultConfig(user.uid);
+          setVaultConfig(updatedCfg);
+          setPassphrase(accountKey);
+          try {
+            localStorage.removeItem(storageKey);
+          } catch {
+            // ignore storage errors
+          }
+        };
+
         if (pendingPass && pendingPass.length >= 8) {
-          pendingPassphraseRef.current = null;
           if (!cfg) {
             const canary = await createPassphraseCanary(pendingPass);
             await saveVaultConfig(
@@ -197,23 +226,88 @@ function BrankasApp() {
             const updatedCfg = await getVaultConfig(user.uid);
             setVaultConfig(updatedCfg);
             setPassphrase(pendingPass);
-          } else {
-            const valid = await verifyPassphraseCanary(
-              pendingPass,
-              cfg.canaryCiphertext,
-              cfg.canarySalt,
-              cfg.canaryIv
-            );
-            if (valid) {
-              setPassphrase(pendingPass);
-              setExternalError(null);
-            } else {
-              setExternalError(
-                'Kata sandi brankas yang dimasukkan saat login tidak cocok. Klik Buka Kunci Brankas untuk mencoba lagi.'
-              );
+            try {
+              const wrapped = await wrapSessionPassphrase(pendingPass, accountKey);
+              localStorage.setItem(storageKey, wrapped);
+            } catch {
+              // ignore storage errors
             }
+            setConfigLoaded(true);
+            return;
+          }
+
+          const validPending = await verifyPassphraseCanary(
+            pendingPass,
+            cfg.canaryCiphertext,
+            cfg.canarySalt,
+            cfg.canaryIv
+          );
+          if (validPending) {
+            setPassphrase(pendingPass);
+            setExternalError(null);
+            try {
+              const wrapped = await wrapSessionPassphrase(pendingPass, accountKey);
+              localStorage.setItem(storageKey, wrapped);
+            } catch {
+              // ignore storage errors
+            }
+            setConfigLoaded(true);
+            return;
           }
         }
+
+        if (!cfg) {
+          await activateAccountKey('');
+          setConfigLoaded(true);
+          return;
+        }
+
+        const matchesAccountKey = await verifyPassphraseCanary(
+          accountKey,
+          cfg.canaryCiphertext,
+          cfg.canarySalt,
+          cfg.canaryIv
+        );
+        if (matchesAccountKey) {
+          setPassphrase(accountKey);
+          setExternalError(null);
+          setConfigLoaded(true);
+          return;
+        }
+
+        try {
+          const wrapped = localStorage.getItem(storageKey);
+          if (wrapped) {
+            const unwrapped = await unwrapSessionPassphrase(wrapped, accountKey);
+            if (
+              unwrapped &&
+              (await verifyPassphraseCanary(
+                unwrapped,
+                cfg.canaryCiphertext,
+                cfg.canarySalt,
+                cfg.canaryIv
+              ))
+            ) {
+              setPassphrase(unwrapped);
+              setExternalError(null);
+              setConfigLoaded(true);
+              return;
+            }
+          }
+        } catch {
+          // ignore storage errors
+        }
+
+        const hasExistingFiles = await hasAnyVaultFiles(user.uid);
+        if (!hasExistingFiles) {
+          await activateAccountKey(cfg.driveFolderId || '');
+          setExternalError(null);
+        } else if (pendingPass) {
+          setExternalError(
+            'Kata sandi brankas yang dimasukkan saat login tidak cocok dengan brankas sebelumnya. Klik Buka Kunci Brankas untuk mencoba lagi.'
+          );
+        }
+
         setConfigLoaded(true);
       })
       .catch(() => {
@@ -343,6 +437,18 @@ function BrankasApp() {
         setVaultConfig(updated);
       }
       setPassphrase(pass);
+      try {
+        const accountKey = await deriveAccountVaultKey(user.uid, user.email || '');
+        const storageKey = `brankas_vault_key_${user.uid}`;
+        if (pass === accountKey) {
+          localStorage.removeItem(storageKey);
+        } else {
+          const wrapped = await wrapSessionPassphrase(pass, accountKey);
+          localStorage.setItem(storageKey, wrapped);
+        }
+      } catch {
+        // ignore storage errors
+      }
     },
     [user, vaultConfig?.driveFolderId]
   );
@@ -365,11 +471,18 @@ function BrankasApp() {
   );
 
   const handleLogout = useCallback(async () => {
+    if (user?.uid) {
+      try {
+        localStorage.removeItem(`brankas_vault_key_${user.uid}`);
+      } catch {
+        // ignore
+      }
+    }
     setPassphrase(null);
     pendingPassphraseRef.current = null;
     setAccessToken(null);
     await logout();
-  }, []);
+  }, [user?.uid]);
 
   if (!authReady || (user && memberLoading)) {
     return (

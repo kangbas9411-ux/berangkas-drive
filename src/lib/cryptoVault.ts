@@ -194,3 +194,52 @@ export async function verifyPassphraseCanary(
     return false;
   }
 }
+
+export async function deriveAccountVaultKey(uid: string, email: string): Promise<string> {
+  const normalized = `BRANKASDRIVE_ACCOUNT_KEY_V1:${uid.trim()}:${email.trim().toLowerCase()}`;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(normalized));
+  return `BRK1_${bytesToBase64(new Uint8Array(digest))}`;
+}
+
+export async function wrapSessionPassphrase(
+  passphrase: string,
+  accountKey: string
+): Promise<string> {
+  const salt = new Uint8Array(SALT_LENGTH);
+  const iv = new Uint8Array(IV_LENGTH);
+  crypto.getRandomValues(salt);
+  crypto.getRandomValues(iv);
+  const key = await deriveAesKey(accountKey, salt);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+    key,
+    toArrayBuffer(new TextEncoder().encode(passphrase))
+  );
+  return JSON.stringify({
+    s: bytesToBase64(salt),
+    i: bytesToBase64(iv),
+    c: bytesToBase64(new Uint8Array(cipherBuf)),
+  });
+}
+
+export async function unwrapSessionPassphrase(
+  wrappedJson: string,
+  accountKey: string
+): Promise<string | null> {
+  try {
+    const parsed = JSON.parse(wrappedJson) as { s?: string; i?: string; c?: string };
+    if (!parsed.s || !parsed.i || !parsed.c) return null;
+    const salt = base64ToBytes(parsed.s);
+    const iv = base64ToBytes(parsed.i);
+    const cipher = base64ToBytes(parsed.c);
+    const key = await deriveAesKey(accountKey, salt);
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+      key,
+      toArrayBuffer(cipher)
+    );
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    return null;
+  }
+}

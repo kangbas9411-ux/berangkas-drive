@@ -4,6 +4,8 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -423,6 +425,16 @@ export function subscribeVaultFiles(
       }
     }
   );
+}
+
+export async function hasAnyVaultFiles(ownerUid: string): Promise<boolean> {
+  try {
+    const q = query(collection(db, 'vaultFiles'), where('ownerUid', '==', ownerUid), limit(1));
+    const snap = await getDocs(q);
+    return !snap.empty;
+  } catch {
+    return true;
+  }
 }
 
 export async function createVaultFileRecord(
