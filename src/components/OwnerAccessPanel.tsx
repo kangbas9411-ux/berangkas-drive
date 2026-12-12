@@ -99,10 +99,28 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
       }
     }
 
+    const toMs = (val: unknown) =>
+      val &&
+      typeof val === 'object' &&
+      'toMillis' in val &&
+      typeof (val as { toMillis: () => number }).toMillis === 'function'
+        ? (val as { toMillis: () => number }).toMillis()
+        : 0;
+
+    const getPriority = (row: CombinedRow) => {
+      if (row.isOwnerRow) return 0;
+      if (row.hasSignedIn && !row.enabled) return 1; // Baru mencoba masuk (belum ON)
+      if (!row.hasSignedIn && !row.enabled) return 2; // Undangan OFF
+      return 3; // Aktif ON
+    };
+
     const list = Array.from(map.values());
     list.sort((a, b) => {
-      if (a.isOwnerRow !== b.isOwnerRow) return a.isOwnerRow ? -1 : 1;
-      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+      const pa = getPriority(a);
+      const pb = getPriority(b);
+      if (pa !== pb) return pa - pb;
+      const diff = toMs(b.updatedAt) - toMs(a.updatedAt);
+      if (diff !== 0) return diff;
       return a.email.localeCompare(b.email);
     });
     return list;
@@ -201,16 +219,18 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
             Anggota Masuk &amp; Kontrol Akses
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-            Admin resmi: <span className="font-mono text-slate-900 dark:text-slate-200">{ADMIN_EMAILS.join(' · ')}</span>. Daftar seluruh akun Google yang masuk ke aplikasi beserta kontrol aksesnya (tidak terlihat oleh pengguna biasa).
+            Admin resmi: <span className="font-mono text-slate-900 dark:text-slate-200">{ADMIN_EMAILS.join(' · ')}</span>. Setiap akun Google yang mencoba masuk (termasuk yang belum membayar) otomatis muncul di sini dalam status <strong>OFF</strong> agar Anda tinggal geser sakelar ON/OFF.
           </p>
         </div>
 
-        <div className="flex items-center gap-4 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400 shrink-0">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400 shrink-0">
           <span>Masuk: {members.length}</span>
           <span aria-hidden="true">·</span>
           <span className="text-emerald-600 dark:text-emerald-400 font-medium">ON: {activeCount}</span>
           <span aria-hidden="true">·</span>
-          <span>OFF: {inactiveCount}</span>
+          <span className={inactiveCount > 0 ? 'text-amber-600 dark:text-amber-400 font-semibold' : ''}>
+            OFF: {inactiveCount}
+          </span>
         </div>
       </div>
 
@@ -297,7 +317,10 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
               { id: 'semua', label: 'Semua' },
               { id: 'masuk', label: 'Anggota Masuk' },
               { id: 'aktif', label: 'Aktif (ON)' },
-              { id: 'nonaktif', label: 'Nonaktif (OFF)' },
+              {
+                id: 'nonaktif',
+                label: inactiveCount > 0 ? `Menunggu / OFF (${inactiveCount})` : 'Menunggu / OFF',
+              },
             ] as const
           ).map((tab) => (
             <button
@@ -347,8 +370,17 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredRows.map((row) => (
-                  <tr key={row.key} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
+                filteredRows.map((row) => {
+                  const isPendingLogin = !row.isOwnerRow && row.hasSignedIn && !row.enabled;
+                  return (
+                  <tr
+                    key={row.key}
+                    className={`transition-colors ${
+                      isPendingLogin
+                        ? 'bg-amber-50/70 dark:bg-amber-500/10 hover:bg-amber-100/70 dark:hover:bg-amber-500/15'
+                        : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                    }`}
+                  >
                     <td className="py-3.5 px-4">
                       <p className="font-medium text-slate-900 dark:text-slate-100">{row.displayName}</p>
                       <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -362,11 +394,19 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
                       </div>
                     </td>
                     <td className="py-3.5 px-4 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                      {row.isOwnerRow
-                        ? 'Admin Aplikasi'
-                        : row.hasSignedIn
-                        ? 'Sudah Terdaftar'
-                        : 'Undangan (Belum Login)'}
+                      {row.isOwnerRow ? (
+                        'Admin Aplikasi'
+                      ) : isPendingLogin ? (
+                        <span className="font-semibold text-amber-600 dark:text-amber-400">
+                          Mencoba Masuk · Menunggu ON
+                        </span>
+                      ) : row.hasSignedIn ? (
+                        <span className="font-medium text-emerald-600 dark:text-emerald-400">
+                          Aktif · Sudah Masuk
+                        </span>
+                      ) : (
+                        'Undangan (Belum Login)'
+                      )}
                     </td>
                     <td className="py-3.5 px-4 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums whitespace-nowrap">
                       {formatTimestampID(row.updatedAt)}
@@ -430,7 +470,8 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
                       )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

@@ -1640,7 +1640,10 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                   }`}
                 >
                   <Users className="w-3.5 h-3.5" />
-                  <span>Anggota Masuk ({members.length})</span>
+                  <span>
+                    Anggota Masuk ({members.length}
+                    {pendingMembersCount > 0 ? ` · ${pendingMembersCount} OFF` : ''})
+                  </span>
                 </button>
 
                 <button
