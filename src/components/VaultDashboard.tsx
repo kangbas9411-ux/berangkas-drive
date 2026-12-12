@@ -24,7 +24,6 @@ import {
   LogOut,
   Menu,
   MoreHorizontal,
-  MoreVertical,
   Pencil,
   Plus,
   RefreshCw,
@@ -222,6 +221,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 
   const [categoryFilter, setCategoryFilter] = useState<'semua' | FileCategory>('semua');
   const [searchQuery, setSearchQuery] = useState('');
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [globalSearchQuery, setGlobalSearchQuery] = useState('');
 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [quickEntryOpen, setQuickEntryOpen] = useState(false);
@@ -238,7 +239,6 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 
   const [longPressTarget, setLongPressTarget] = useState<VaultFileRecord | null>(null);
   const [longPressAction, setLongPressAction] = useState<'download' | 'copy' | 'share' | null>(null);
-  const overviewPressTimerRef = useRef<number | null>(null);
 
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<{
@@ -271,6 +271,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
       qrisModalOpen ||
       loginModalOpen ||
       settingsPopupOpen ||
+      globalSearchOpen ||
       mobileMenuOpen
   );
 
@@ -288,6 +289,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     qrisModalOpen,
     loginModalOpen,
     settingsPopupOpen,
+    globalSearchOpen,
     mobileMenuOpen,
   });
   modalStateRef.current = {
@@ -304,6 +306,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     qrisModalOpen,
     loginModalOpen,
     settingsPopupOpen,
+    globalSearchOpen,
     mobileMenuOpen,
   };
 
@@ -340,6 +343,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         m.qrisModalOpen ||
         m.loginModalOpen ||
         m.settingsPopupOpen ||
+        m.globalSearchOpen ||
         m.mobileMenuOpen;
 
       if (hadOpenModal) {
@@ -397,6 +401,10 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         }
         if (m.settingsPopupOpen) {
           setSettingsPopupOpen(false);
+          return;
+        }
+        if (m.globalSearchOpen) {
+          setGlobalSearchOpen(false);
           return;
         }
         if (m.mobileMenuOpen) {
@@ -664,6 +672,85 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
       );
     });
   }, [files, selectedCardId, categoryFilter, searchQuery]);
+
+  const cardNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const card of allMenuCards) {
+      map.set(card.cardId, card.name);
+    }
+    return map;
+  }, [allMenuCards]);
+
+  const globalSearchResults = useMemo(() => {
+    const raw = globalSearchQuery.trim().toLowerCase();
+    if (!raw) return [];
+    const tokens = raw.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return [];
+    return files
+      .map((file) => {
+        const resolvedCardId =
+          file.cardId || inferCardIdFromFile(file.originalName, file.mimeType);
+        const cardLabel = cardNameMap.get(resolvedCardId) || 'Data Pribadi';
+        return { file, resolvedCardId, cardLabel };
+      })
+      .filter(({ file, resolvedCardId, cardLabel }) => {
+        const haystack = [
+          file.originalName,
+          cardLabel,
+          resolvedCardId,
+          file.category,
+          file.mimeType,
+          file.entryKind || '',
+          file.sha256,
+        ]
+          .join(' ')
+          .toLowerCase();
+        return tokens.every((token) => haystack.includes(token));
+      });
+  }, [files, globalSearchQuery, cardNameMap]);
+
+  const openGlobalSearch = useCallback(() => {
+    setGlobalSearchQuery('');
+    setGlobalSearchOpen(true);
+  }, []);
+
+  const openCardFromSearch = useCallback((cardId: string) => {
+    setCategoryFilter('semua');
+    setSearchQuery('');
+    setGlobalSearchOpen(false);
+    setSection('vault');
+    setSelectedCardId(cardId);
+    if (typeof window !== 'undefined') {
+      if (
+        modalHistoryPushedRef.current &&
+        window.history.state?.brankasNav === true &&
+        window.history.state?.layer === 'modal'
+      ) {
+        modalHistoryPushedRef.current = false;
+        window.history.replaceState({ brankasNav: true, layer: 'card', detail: cardId }, '');
+      } else {
+        modalHistoryPushedRef.current = false;
+        window.history.pushState({ brankasNav: true, layer: 'card', detail: cardId }, '');
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || isGuest) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openGlobalSearch();
+      } else if (e.key === 'Escape' && globalSearchOpen) {
+        const m = modalStateRef.current;
+        if (!m.selectedFile && !m.deleteTarget && !m.decryptedViewer && !m.longPressTarget) {
+          setGlobalSearchOpen(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isGuest, globalSearchOpen, openGlobalSearch]);
 
   const stats = useMemo(() => {
     let originalTotal = 0;
@@ -1391,7 +1478,19 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {/* Global Search Trigger Button (searches across all folders) */}
+            <button
+              type="button"
+              onClick={openGlobalSearch}
+              title="Cari semua file di semua folder (Ctrl+K)"
+              aria-label="Cari semua file"
+              className="inline-flex items-center gap-1.5 p-2 sm:px-3 sm:py-2 text-xs font-semibold text-white bg-white/15 border border-white/35 rounded-xl hover:bg-white/25 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Search className="w-4 h-4 text-white" />
+              <span className="hidden md:inline">Cari</span>
+            </button>
+
             {/* Grid / List Layout Toggle Button at Top */}
             {section === 'vault' && (
               <button
@@ -1961,239 +2060,6 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                       </button>
                     </div>
                   </section>
-
-                  {/* Overview Recent Vault Items Table */}
-                  <section className="space-y-4">
-                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                      <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
-                        {(
-                          [
-                            { id: 'semua', label: 'Semua' },
-                            { id: 'dokumen', label: 'Dokumen' },
-                            { id: 'gambar', label: 'Gambar' },
-                            { id: 'arsip', label: 'Arsip' },
-                            { id: 'media', label: 'Media' },
-                            { id: 'lainnya', label: 'Lainnya' },
-                          ] as const
-                        ).map((tab) => (
-                          <button
-                            key={tab.id}
-                            type="button"
-                            onClick={() => setCategoryFilter(tab.id)}
-                            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                              categoryFilter === tab.id
-                                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                            }`}
-                          >
-                            {tab.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="relative w-full md:w-72">
-                        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="search"
-                          value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
-                          placeholder="Cari nama item atau hash..."
-                          className="w-full pl-9 pr-3.5 py-2 text-sm bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-                      {filesLoading ? (
-                        <div className="p-6 space-y-3">
-                          {[1, 2, 3].map((row) => (
-                            <div
-                              key={row}
-                              className="h-11 bg-slate-100 dark:bg-slate-800/60 rounded-xl animate-pulse"
-                            />
-                          ))}
-                        </div>
-                      ) : filteredFiles.length === 0 ? (
-                        <div className="py-12 px-6 text-center max-w-md mx-auto">
-                          <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 dark:text-slate-400 mx-auto mb-4">
-                            <FolderLock className="w-5 h-5" />
-                          </div>
-                          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white mb-1">
-                            {files.length === 0
-                              ? 'Brankas Anda Masih Kosong'
-                              : 'Tidak Ada File yang Cocok'}
-                          </h2>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mb-5">
-                            Semua file &amp; data akan dikompresi lossless, dienkripsi AES-256-GCM,
-                            lalu disimpan ke Google Drive.
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!passphrase) setPassModalOpen(true);
-                              else setUploadOpen(true);
-                            }}
-                            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl vault-btn-save cursor-pointer"
-                          >
-                            <Upload className="w-3.5 h-3.5" />
-                            Unggah File
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-left border-collapse">
-                            <thead>
-                              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-xs font-medium text-slate-500 dark:text-slate-400">
-                                <th className="py-3 px-4">Nama Item</th>
-                                <th className="py-3 px-4">Kartu</th>
-                                <th className="py-3 px-4 text-right">Asli</th>
-                                <th className="py-3 px-4 text-right">Di Drive</th>
-                                <th className="py-3 px-4 text-right">Hemat</th>
-                                <th className="py-3 px-4 text-right">Aksi</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
-                              {filteredFiles.map((file) => {
-                                const savings = calcSavingsPercent(
-                                  file.originalSize,
-                                  file.encryptedSize
-                                );
-                                const isBusy = downloadingId === file.fileId;
-                                const resolvedCardId =
-                                  file.cardId || inferCardIdFromFile(file.originalName, file.mimeType);
-                                const cardLabel =
-                                  allMenuCards.find((c) => c.cardId === resolvedCardId)?.name ||
-                                  'Data Pribadi';
-
-                                return (
-                                  <tr
-                                    key={file.fileId}
-                                    onPointerDown={() => {
-                                      if (overviewPressTimerRef.current !== null) {
-                                        window.clearTimeout(overviewPressTimerRef.current);
-                                      }
-                                      overviewPressTimerRef.current = window.setTimeout(() => {
-                                        setLongPressTarget(file);
-                                        overviewPressTimerRef.current = null;
-                                      }, 450);
-                                    }}
-                                    onPointerUp={() => {
-                                      if (overviewPressTimerRef.current !== null) {
-                                        window.clearTimeout(overviewPressTimerRef.current);
-                                        overviewPressTimerRef.current = null;
-                                      }
-                                    }}
-                                    onPointerLeave={() => {
-                                      if (overviewPressTimerRef.current !== null) {
-                                        window.clearTimeout(overviewPressTimerRef.current);
-                                        overviewPressTimerRef.current = null;
-                                      }
-                                    }}
-                                    onContextMenu={(e) => {
-                                      e.preventDefault();
-                                      setLongPressTarget(file);
-                                    }}
-                                    className="hover:bg-slate-50/90 dark:hover:bg-slate-800/40 transition-colors select-none"
-                                  >
-                                    <td className="py-3 px-4 max-w-xs">
-                                      <div className="flex items-start gap-2.5">
-                                        <div className="mt-0.5">{renderCategoryIcon(file)}</div>
-                                        <div className="min-w-0">
-                                          <button
-                                            type="button"
-                                            onClick={() => setSelectedFile(file)}
-                                            className="font-medium text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 truncate block max-w-full text-left cursor-pointer"
-                                          >
-                                            {file.originalName}
-                                          </button>
-                                          <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                                            <span>{formatTimestampID(file.createdAt)}</span>
-                                            <span aria-hidden="true">·</span>
-                                            <span className="font-mono">{file.encryptionAlgo}</span>
-                                          </div>
-                                        </div>
-                                      </div>
-                                    </td>
-                                    <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                                      {cardLabel}
-                                    </td>
-                                    <td className="py-3 px-4 text-right font-mono text-xs text-slate-700 dark:text-slate-300 tabular-nums whitespace-nowrap">
-                                      {formatBytes(file.originalSize)}
-                                    </td>
-                                    <td className="py-3 px-4 text-right font-mono text-xs text-slate-900 dark:text-white font-medium tabular-nums whitespace-nowrap">
-                                      {formatBytes(file.encryptedSize)}
-                                    </td>
-                                    <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
-                                      {savings > 0 ? (
-                                        <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                                          -{savings}%
-                                        </span>
-                                      ) : (
-                                        <span className="text-slate-400">0%</span>
-                                      )}
-                                    </td>
-                                    <td
-                                      className="py-3 px-4 text-right whitespace-nowrap"
-                                      onPointerDown={(e) => e.stopPropagation()}
-                                    >
-                                      <div className="inline-flex items-center gap-1">
-                                        {isTextPreviewable(file) && (
-                                          <button
-                                            type="button"
-                                            onClick={() => void handleViewDecryptedText(file)}
-                                            disabled={isBusy}
-                                            title="Dekripsi dan lihat isi"
-                                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-500/25 transition-colors cursor-pointer disabled:opacity-50"
-                                          >
-                                            <Eye className="w-3.5 h-3.5" />
-                                            <span>Buka</span>
-                                          </button>
-                                        )}
-                                        <button
-                                          type="button"
-                                          onClick={() => void handleDownloadFile(file)}
-                                          disabled={isBusy}
-                                          title="Dekripsi, dekompresi, dan unduh file asli"
-                                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-500/15 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-500/25 transition-colors cursor-pointer disabled:opacity-50"
-                                        >
-                                          <Download className="w-3.5 h-3.5" />
-                                          <span>{isBusy ? 'Proses...' : 'Unduh'}</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setSelectedFile(file)}
-                                          aria-label={`Detail ${file.originalName}`}
-                                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-                                        >
-                                          <Info className="w-4 h-4" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setLongPressTarget(file)}
-                                          aria-label={`Menu aksi ${file.originalName}`}
-                                          className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-                                        >
-                                          <MoreVertical className="w-4 h-4" />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => setDeleteTarget(file)}
-                                          aria-label={`Hapus ${file.originalName}`}
-                                          className="p-1.5 text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer"
-                                        >
-                                          <Trash2 className="w-4 h-4" />
-                                        </button>
-                                      </div>
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  </section>
                 </>
               ) : (
                 <CardFolderWorkspace
@@ -2738,6 +2604,181 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         onClose={() => setDecryptedViewer(null)}
         onDownloadRaw={(file) => void handleDownloadFile(file)}
       />
+
+      {globalSearchOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-start justify-center bg-emerald-950/60 backdrop-blur-xs p-3 pt-16 sm:p-6 sm:pt-20"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="global-search-title"
+          onClick={() => setGlobalSearchOpen(false)}
+        >
+          <div
+            className="w-full max-w-xl max-h-[80vh] flex flex-col overflow-hidden vault-popup-green rounded-2xl shadow-2xl border-2 border-emerald-500/60"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b vault-popup-green-bar flex items-center gap-2.5 shrink-0">
+              <Search className="w-4 h-4 text-emerald-800 shrink-0" />
+              <h2
+                id="global-search-title"
+                className="sr-only"
+              >
+                Cari Semua File
+              </h2>
+              <input
+                type="text"
+                autoFocus
+                value={globalSearchQuery}
+                onChange={(e) => setGlobalSearchQuery(e.target.value)}
+                placeholder="Cari di semua folder (misal: APK, KTP, ZIP, PDF)..."
+                className="flex-1 min-w-0 bg-white/95 border border-emerald-600/40 rounded-xl px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+              {globalSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setGlobalSearchQuery('')}
+                  aria-label="Hapus kata pencarian"
+                  className="p-1.5 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white/70 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setGlobalSearchOpen(false)}
+                aria-label="Tutup pencarian"
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-800 hover:bg-white/70 cursor-pointer shrink-0"
+              >
+                Tutup
+              </button>
+            </div>
+
+            <div className="p-3 sm:p-4 overflow-y-auto flex-1 space-y-2.5">
+              {!globalSearchQuery.trim() ? (
+                <div className="py-10 px-4 text-center space-y-2">
+                  <div className="w-10 h-10 rounded-xl bg-white/85 border border-emerald-600/35 flex items-center justify-center text-emerald-700 mx-auto">
+                    <Search className="w-5 h-5" />
+                  </div>
+                  <p className="text-sm font-semibold text-slate-900">
+                    Cari File di Semua Folder
+                  </p>
+                  <p className="text-xs text-slate-700 max-w-xs mx-auto leading-relaxed">
+                    Ketik nama atau jenis file seperti <span className="font-semibold">APK</span>,{' '}
+                    <span className="font-semibold">KTP</span>, atau{' '}
+                    <span className="font-semibold">ZIP</span> untuk menampilkan semua file yang cocok dari seluruh kartu ({files.length} item tersimpan).
+                  </p>
+                </div>
+              ) : filesLoading ? (
+                <div className="space-y-2.5">
+                  {[1, 2, 3].map((row) => (
+                    <div key={row} className="h-16 rounded-xl bg-white/65 animate-pulse" />
+                  ))}
+                </div>
+              ) : globalSearchResults.length === 0 ? (
+                <div className="py-10 px-4 text-center space-y-1.5">
+                  <p className="text-sm font-semibold text-slate-900">
+                    Tidak ada file &ldquo;{globalSearchQuery.trim()}&rdquo;
+                  </p>
+                  <p className="text-xs text-slate-700">
+                    Coba kata kunci lain atau periksa ejaan nama file.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <p className="text-[11px] font-semibold text-emerald-950/80 px-1">
+                    Ditemukan {globalSearchResults.length} file dari semua folder
+                  </p>
+                  <div className="space-y-2">
+                    {globalSearchResults.map(({ file, resolvedCardId, cardLabel }) => {
+                      const isBusy = downloadingId === file.fileId;
+                      return (
+                        <div
+                          key={file.fileId}
+                          className="p-3 rounded-xl bg-white/95 border border-emerald-600/30 shadow-xs space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2.5">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <div className="mt-0.5 shrink-0">{renderCategoryIcon(file)}</div>
+                              <div className="min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedFile(file)}
+                                  className="text-sm font-semibold text-slate-900 hover:text-emerald-700 text-left break-words line-clamp-2 cursor-pointer"
+                                >
+                                  {file.originalName}
+                                </button>
+                                <p className="text-[11px] text-slate-500 mt-0.5">
+                                  {formatTimestampID(file.createdAt)} ·{' '}
+                                  <span className="font-mono tabular-nums">
+                                    {formatBytes(file.originalSize)}
+                                  </span>
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                            <button
+                              type="button"
+                              onClick={() => openCardFromSearch(resolvedCardId)}
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-800 hover:underline truncate cursor-pointer min-w-0"
+                            >
+                              <FolderLock className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">{cardLabel}</span>
+                              <ChevronRight className="w-3 h-3 shrink-0" />
+                            </button>
+
+                            <div className="inline-flex items-center gap-1 shrink-0">
+                              {isTextPreviewable(file) && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleViewDecryptedText(file)}
+                                  disabled={isBusy}
+                                  title="Dekripsi dan lihat isi"
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Buka</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadFile(file)}
+                                disabled={isBusy}
+                                title="Unduh file asli"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 border border-blue-200 rounded-lg hover:bg-blue-100 cursor-pointer disabled:opacity-50"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>{isBusy ? 'Proses...' : 'Unduh'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedFile(file)}
+                                aria-label={`Detail ${file.originalName}`}
+                                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                              >
+                                <Info className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteTarget(file)}
+                                aria-label={`Hapus ${file.originalName}`}
+                                className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <FileDetailsDrawer
         file={selectedFile}
