@@ -430,11 +430,11 @@ export const QuickVaultEntryModal: React.FC<QuickVaultEntryModalProps> = ({
       >
         <div className="px-4 py-3 border-b vault-popup-green-bar flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
-            <h2 className="font-display text-base font-bold text-slate-900 truncate">
+            <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 truncate">
               Simpan Data · {cardName}
             </h2>
-            <p className="text-[11px] text-emerald-900/80 mt-0.5 flex items-center gap-1">
-              <Cloud className="w-3 h-3 shrink-0" />
+            <p className="text-[10px] text-emerald-900/80 mt-0.5 flex items-center gap-1">
+              <Cloud className="w-2.5 h-2.5 shrink-0" />
               <span className="truncate">
                 Terenkripsi AES-256-GCM di Brankas Cloud
                 {accessToken ? ' + cadangan Google Drive' : ''}
@@ -493,7 +493,7 @@ export const QuickVaultEntryModal: React.FC<QuickVaultEntryModalProps> = ({
           </div>
 
           {restoredDraft && (
-            <div className="px-3 py-1.5 rounded-xl bg-emerald-100/80 border border-emerald-500/35 text-[11px] text-emerald-950 font-medium">
+            <div className="px-2.5 py-1 rounded-lg bg-emerald-100/80 border border-emerald-500/35 text-[10px] text-emerald-950 font-medium">
               Draf sebelumnya dipulihkan agar ketikan Anda tidak hilang.
             </div>
           )}

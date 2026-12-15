@@ -45,6 +45,12 @@ export const FileDetailsDrawer: React.FC<FileDetailsDrawerProps> = ({
     }
   }, [file]);
 
+  React.useEffect(() => {
+    if (!saveFeedback) return;
+    const timer = window.setTimeout(() => setSaveFeedback(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [saveFeedback]);
+
   if (!file) return null;
 
   const savings = calcSavingsPercent(file.originalSize, file.encryptedSize);
@@ -155,7 +161,7 @@ export const FileDetailsDrawer: React.FC<FileDetailsDrawerProps> = ({
                 {isSaving ? 'Menyimpan...' : 'Simpan Perubahan'}
               </button>
               {saveFeedback && (
-                <span className="text-xs font-semibold text-emerald-800">{saveFeedback}</span>
+                <span className="text-[11px] font-semibold text-emerald-800">{saveFeedback}</span>
               )}
             </div>
           </form>

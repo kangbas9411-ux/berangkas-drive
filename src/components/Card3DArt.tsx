@@ -164,7 +164,7 @@ interface Card3DIconProps {
   cardId: string;
   icon: VaultMenuCardDef['icon'] | 'add';
   color: CardColorKey | 'indigo';
-  size?: 'sm' | 'md' | 'lg' | 'responsive';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'responsive';
 }
 
 export const Card3DIcon: React.FC<Card3DIconProps> = ({
@@ -178,8 +178,10 @@ export const Card3DIcon: React.FC<Card3DIconProps> = ({
   const theme = SOLID_CARD_THEMES[color];
 
   const boxSize =
-    size === 'sm'
-      ? 'w-11 h-11 rounded-xl'
+    size === 'xs'
+      ? 'w-7 h-7 rounded-lg'
+      : size === 'sm'
+      ? 'w-9 h-9 rounded-xl'
       : size === 'md'
       ? 'w-12 h-12 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl'
       : size === 'responsive'
@@ -189,7 +191,7 @@ export const Card3DIcon: React.FC<Card3DIconProps> = ({
   if (art && !failed) {
     return (
       <div
-        className={`${boxSize} relative overflow-hidden shrink-0 ${theme.accentPanel} border border-white/25 shadow-[0_6px_14px_rgba(0,0,0,0.28),inset_0_1px_1px_rgba(255,255,255,0.35)]`}
+        className={`${boxSize} relative overflow-hidden shrink-0 ${theme.accentPanel} border border-white/25 shadow-[0_4px_10px_rgba(0,0,0,0.24),inset_0_1px_1px_rgba(255,255,255,0.35)]`}
       >
         <img
           src={art.src}
@@ -204,14 +206,16 @@ export const Card3DIcon: React.FC<Card3DIconProps> = ({
 
   return (
     <div
-      className={`${boxSize} relative shrink-0 flex items-center justify-center text-white ${theme.accentPanel} border border-white/30 shadow-[0_6px_0_rgba(0,0,0,0.28),0_12px_20px_rgba(0,0,0,0.28),inset_0_2px_2px_rgba(255,255,255,0.35)]`}
+      className={`${boxSize} relative shrink-0 flex items-center justify-center text-white ${theme.accentPanel} border border-white/30 shadow-[0_4px_0_rgba(0,0,0,0.25),0_8px_14px_rgba(0,0,0,0.24),inset_0_1px_1px_rgba(255,255,255,0.35)]`}
     >
-      <div className="absolute inset-x-1.5 top-1 h-2 rounded-full bg-white/20 pointer-events-none" />
+      <div className="absolute inset-x-1 top-0.5 h-1 rounded-full bg-white/20 pointer-events-none" />
       <FallbackGlyph
         icon={icon}
         className={
-          size === 'sm'
-            ? 'w-5 h-5'
+          size === 'xs'
+            ? 'w-3.5 h-3.5'
+            : size === 'sm'
+            ? 'w-4 h-4'
             : size === 'md'
             ? 'w-6 h-6 sm:w-7 sm:h-7'
             : size === 'responsive'
@@ -225,8 +229,8 @@ export const Card3DIcon: React.FC<Card3DIconProps> = ({
 
 export const FileExplorer3DTileIcon: React.FC<{ file: VaultFileRecord }> = ({ file }) => {
   let bgClass = 'bg-[#334155]';
-  let shadowClass = 'shadow-[0_6px_0_#0F172A,0_12px_18px_rgba(15,23,42,0.3)]';
-  let iconEl = <FileText className="w-8 h-8 text-white drop-shadow" />;
+  let shadowClass = 'shadow-[0_3px_0_#0F172A,0_6px_12px_rgba(15,23,42,0.28)]';
+  let iconEl = <FileText className="w-5 h-5 text-white drop-shadow" />;
   let extLabel = 'FILE';
 
   const extMatch = file.originalName.match(/\.([a-zA-Z0-9]{1,6})$/);
@@ -236,42 +240,42 @@ export const FileExplorer3DTileIcon: React.FC<{ file: VaultFileRecord }> = ({ fi
 
   if (file.entryKind === 'url') {
     bgClass = 'bg-[#047857]';
-    shadowClass = 'shadow-[0_6px_0_#064E3B,0_12px_18px_rgba(4,120,87,0.32)]';
-    iconEl = <Globe className="w-8 h-8 text-white drop-shadow" />;
+    shadowClass = 'shadow-[0_3px_0_#064E3B,0_6px_12px_rgba(4,120,87,0.3)]';
+    iconEl = <Globe className="w-5 h-5 text-white drop-shadow" />;
     extLabel = 'URL';
   } else if (file.entryKind === 'html' || file.mimeType === 'text/html') {
     bgClass = 'bg-[#B45309]';
-    shadowClass = 'shadow-[0_6px_0_#78350F,0_12px_18px_rgba(180,83,9,0.32)]';
-    iconEl = <FileCode2 className="w-8 h-8 text-white drop-shadow" />;
+    shadowClass = 'shadow-[0_3px_0_#78350F,0_6px_12px_rgba(180,83,9,0.3)]';
+    iconEl = <FileCode2 className="w-5 h-5 text-white drop-shadow" />;
     extLabel = 'HTML';
   } else if (file.entryKind === 'note') {
     bgClass = 'bg-[#BE123C]';
-    shadowClass = 'shadow-[0_6px_0_#881337,0_12px_18px_rgba(190,18,60,0.32)]';
-    iconEl = <FileLock2 className="w-8 h-8 text-white drop-shadow" />;
+    shadowClass = 'shadow-[0_3px_0_#881337,0_6px_12px_rgba(190,18,60,0.3)]';
+    iconEl = <FileLock2 className="w-5 h-5 text-white drop-shadow" />;
     extLabel = 'DATA';
   } else if (file.category === 'gambar') {
     bgClass = 'bg-[#1D4ED8]';
-    shadowClass = 'shadow-[0_6px_0_#1E3A8A,0_12px_18px_rgba(29,78,216,0.32)]';
-    iconEl = <ImageIcon className="w-8 h-8 text-white drop-shadow" />;
+    shadowClass = 'shadow-[0_3px_0_#1E3A8A,0_6px_12px_rgba(29,78,216,0.3)]';
+    iconEl = <ImageIcon className="w-5 h-5 text-white drop-shadow" />;
     if (extLabel === 'FILE') extLabel = 'IMG';
   } else if (file.category === 'media') {
     bgClass = 'bg-[#0E7490]';
-    shadowClass = 'shadow-[0_6px_0_#164E63,0_12px_18px_rgba(14,116,144,0.32)]';
-    iconEl = <Film className="w-8 h-8 text-white drop-shadow" />;
+    shadowClass = 'shadow-[0_3px_0_#164E63,0_6px_12px_rgba(14,116,144,0.3)]';
+    iconEl = <Film className="w-5 h-5 text-white drop-shadow" />;
     if (extLabel === 'FILE') extLabel = 'VID';
   } else if (file.category === 'arsip') {
     bgClass = 'bg-[#B45309]';
-    shadowClass = 'shadow-[0_6px_0_#78350F,0_12px_18px_rgba(180,83,9,0.32)]';
-    iconEl = <FileArchive className="w-8 h-8 text-white drop-shadow" />;
+    shadowClass = 'shadow-[0_3px_0_#78350F,0_6px_12px_rgba(180,83,9,0.3)]';
+    iconEl = <FileArchive className="w-5 h-5 text-white drop-shadow" />;
   }
 
   return (
     <div
-      className={`relative w-16 h-16 rounded-2xl ${bgClass} ${shadowClass} border border-white/25 flex flex-col items-center justify-center transition-transform duration-150 group-hover:-translate-y-0.5`}
+      className={`relative w-11 h-11 sm:w-12 sm:h-12 rounded-xl ${bgClass} ${shadowClass} border border-white/25 flex flex-col items-center justify-center transition-transform duration-150 group-hover:-translate-y-0.5`}
     >
-      <div className="absolute inset-x-2 top-1.5 h-1.5 rounded-full bg-white/25 pointer-events-none" />
+      <div className="absolute inset-x-1.5 top-1 h-1 rounded-full bg-white/25 pointer-events-none" />
       {iconEl}
-      <span className="mt-1 px-1.5 py-0.5 rounded bg-black/30 font-mono text-[9px] font-bold tracking-wider text-white">
+      <span className="mt-0.5 px-1 py-px rounded bg-black/30 font-mono text-[8px] font-bold tracking-wider text-white leading-none">
         {extLabel}
       </span>
     </div>
