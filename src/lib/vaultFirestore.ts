@@ -38,7 +38,14 @@ export function isOwnerEmail(email?: string | null): boolean {
   return (ADMIN_EMAILS as readonly string[]).includes(normalized);
 }
 
-export async function syncMemberOnLogin(user: User): Promise<MemberRecord> {
+export async function syncMemberOnLogin(
+  user: User,
+  options?: {
+    recordAttempt?: boolean;
+    driveConnected?: boolean;
+    driveEmail?: string;
+  }
+): Promise<MemberRecord> {
   const email = (user.email || '').trim().toLowerCase();
   const displayName = (user.displayName || email.split('@')[0] || 'Pengguna').slice(
     0,
@@ -47,6 +54,10 @@ export async function syncMemberOnLogin(user: User): Promise<MemberRecord> {
   const photoURL = (user.photoURL || '').slice(0, VAULT_LIMITS.maxPhotoUrlLength);
   const memberPath = `members/${user.uid}`;
   const memberRef = doc(db, 'members', user.uid);
+  const normalizedDriveEmail = (options?.driveEmail || email)
+    .trim()
+    .toLowerCase()
+    .slice(0, VAULT_LIMITS.maxEmailLength);
 
   try {
     const owner = isOwnerEmail(email);
@@ -56,31 +67,52 @@ export async function syncMemberOnLogin(user: User): Promise<MemberRecord> {
       const needsAdminPromotion = owner && (existingData.role !== 'owner' || !existingData.enabled);
       const needsProfileUpdate =
         existingData.displayName !== displayName || existingData.photoURL !== photoURL;
+      const needsDriveConnect = Boolean(options?.driveConnected && !existingData.driveConnected);
+      const shouldRecordAttempt = Boolean(options?.recordAttempt || !existingData.lastLoginAt);
+      const nextAttempts = shouldRecordAttempt
+        ? Math.min(
+            1000000,
+            typeof existingData.loginAttempts === 'number' && existingData.loginAttempts >= 1
+              ? existingData.lastLoginAt
+                ? existingData.loginAttempts + 1
+                : existingData.loginAttempts
+              : 1
+          )
+        : existingData.loginAttempts;
 
-      if (needsAdminPromotion) {
-        await updateDoc(memberRef, {
-          role: 'owner',
-          enabled: true,
+      if (needsAdminPromotion || needsProfileUpdate || needsDriveConnect || shouldRecordAttempt) {
+        const patch: Record<string, unknown> = {
           displayName,
           photoURL,
           updatedAt: serverTimestamp(),
-        });
+        };
+        if (needsAdminPromotion) {
+          patch.role = 'owner';
+          patch.enabled = true;
+        }
+        if (needsDriveConnect) {
+          patch.driveConnected = true;
+          patch.driveConnectedAt = serverTimestamp();
+          patch.driveEmail = normalizedDriveEmail;
+        }
+        if (shouldRecordAttempt) {
+          patch.lastLoginAt = serverTimestamp();
+          patch.loginAttempts = nextAttempts;
+        }
+
+        await updateDoc(memberRef, patch);
         return {
           ...existingData,
-          role: 'owner',
-          enabled: true,
+          role: needsAdminPromotion ? 'owner' : existingData.role,
+          enabled: needsAdminPromotion ? true : existingData.enabled,
           displayName,
           photoURL,
+          driveConnected: needsDriveConnect ? true : existingData.driveConnected,
+          driveEmail: needsDriveConnect ? normalizedDriveEmail : existingData.driveEmail,
+          loginAttempts: nextAttempts,
         };
       }
 
-      if (needsProfileUpdate) {
-        await updateDoc(memberRef, {
-          displayName,
-          photoURL,
-          updatedAt: serverTimestamp(),
-        });
-      }
       return {
         ...existingData,
         displayName,
@@ -103,7 +135,8 @@ export async function syncMemberOnLogin(user: User): Promise<MemberRecord> {
       }
     }
 
-    const payload = {
+    const driveConnected = Boolean(options?.driveConnected);
+    const payload: Record<string, unknown> = {
       uid: user.uid,
       email,
       displayName,
@@ -112,15 +145,61 @@ export async function syncMemberOnLogin(user: User): Promise<MemberRecord> {
       enabled: initialEnabled,
       requestedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+      lastLoginAt: serverTimestamp(),
+      loginAttempts: 1,
+      driveConnected,
+      driveEmail: driveConnected ? normalizedDriveEmail : '',
     };
+    if (driveConnected) {
+      payload.driveConnectedAt = serverTimestamp();
+    }
 
     await setDoc(memberRef, payload);
     return {
-      ...payload,
+      uid: user.uid,
+      email,
+      displayName,
+      photoURL,
       role: owner ? 'owner' : 'member',
+      enabled: initialEnabled,
+      requestedAt: payload.requestedAt,
+      updatedAt: payload.updatedAt,
+      lastLoginAt: payload.lastLoginAt,
+      loginAttempts: 1,
+      driveConnected,
+      driveConnectedAt: driveConnected ? payload.driveConnectedAt : undefined,
+      driveEmail: driveConnected ? normalizedDriveEmail : '',
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, memberPath);
+  }
+}
+
+export async function markMemberDriveConnected(
+  uid: string,
+  driveEmail: string
+): Promise<void> {
+  const path = `members/${uid}`;
+  const normalizedDriveEmail = driveEmail
+    .trim()
+    .toLowerCase()
+    .slice(0, VAULT_LIMITS.maxEmailLength);
+  try {
+    const memberRef = doc(db, 'members', uid);
+    const snap = await getDoc(memberRef);
+    if (!snap.exists()) return;
+    const data = snap.data() as MemberRecord;
+    if (data.driveConnected && data.driveEmail === normalizedDriveEmail) {
+      return;
+    }
+    await updateDoc(memberRef, {
+      driveConnected: true,
+      driveConnectedAt: serverTimestamp(),
+      driveEmail: normalizedDriveEmail,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

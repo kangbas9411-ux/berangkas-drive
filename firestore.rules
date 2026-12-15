@@ -52,7 +52,10 @@ service cloud.firestore {
     // Entity validators (strict keys, types, sizes, regex)
     function isValidMember(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'role', 'enabled', 'requestedAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'enabled', 'requestedAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'photoURL', 'role', 'enabled', 'requestedAt', 'updatedAt',
+          'driveConnected', 'driveConnectedAt', 'driveEmail', 'lastLoginAt', 'loginAttempts'
+        ])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
@@ -60,7 +63,12 @@ service cloud.firestore {
         && data.role in ['owner', 'member']
         && data.enabled is bool
         && data.requestedAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && (!('driveConnected' in data) || data.driveConnected is bool)
+        && (!('driveConnectedAt' in data) || data.driveConnectedAt is timestamp)
+        && (!('driveEmail' in data) || (data.driveEmail is string && data.driveEmail.size() <= 254))
+        && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp)
+        && (!('loginAttempts' in data) || (data.loginAttempts is int && data.loginAttempts >= 1 && data.loginAttempts <= 1000000));
     }
 
     function isValidMemberInvite(data) {
@@ -174,6 +182,9 @@ service cloud.firestore {
         && incoming().email == userEmail()
         && incoming().requestedAt == request.time
         && incoming().updatedAt == request.time
+        && (!('lastLoginAt' in incoming()) || incoming().lastLoginAt == request.time)
+        && (!('driveConnectedAt' in incoming()) || incoming().driveConnectedAt == request.time)
+        && (!('loginAttempts' in incoming()) || incoming().loginAttempts == 1)
         && (
           (isOwner() && incoming().role == 'owner' && incoming().enabled == true)
           || (
@@ -195,13 +206,22 @@ service cloud.firestore {
         && incoming().email == existing().email
         && incoming().requestedAt == existing().requestedAt
         && incoming().updatedAt == request.time
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['lastLoginAt']) || incoming().lastLoginAt == request.time)
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['driveConnectedAt']) || incoming().driveConnectedAt == request.time)
+        && (!('driveConnected' in existing()) || existing().driveConnected == false || incoming().driveConnected == true)
         && (
-          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'role', 'displayName', 'photoURL', 'updatedAt']))
+          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'enabled', 'role', 'displayName', 'photoURL',
+            'driveConnected', 'driveConnectedAt', 'driveEmail', 'lastLoginAt', 'loginAttempts', 'updatedAt'
+          ]))
           || (
             memberId == request.auth.uid
             && incoming().role == existing().role
             && incoming().enabled == existing().enabled
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL',
+              'driveConnected', 'driveConnectedAt', 'driveEmail', 'lastLoginAt', 'loginAttempts', 'updatedAt'
+            ])
           )
         );
 

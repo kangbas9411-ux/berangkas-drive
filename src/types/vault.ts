@@ -141,6 +141,11 @@ export interface MemberRecord {
   enabled: boolean;
   requestedAt: unknown;
   updatedAt: unknown;
+  driveConnected?: boolean;
+  driveConnectedAt?: unknown;
+  driveEmail?: string;
+  lastLoginAt?: unknown;
+  loginAttempts?: number;
 }
 
 export interface MemberInviteRecord {

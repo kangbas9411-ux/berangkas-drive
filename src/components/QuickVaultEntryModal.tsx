@@ -26,6 +26,7 @@ interface QuickVaultEntryModalProps {
   ownerEmail: string;
   passphrase: string | null;
   accessToken: string | null;
+  driveRemembered?: boolean;
   cachedFolderId: string;
   onFolderResolved: (folderId: string) => void;
   onRequestUnlock: () => void;
@@ -44,6 +45,7 @@ export const QuickVaultEntryModal: React.FC<QuickVaultEntryModalProps> = ({
   ownerEmail,
   passphrase,
   accessToken,
+  driveRemembered = false,
   cachedFolderId,
   onFolderResolved,
   onRequestUnlock,
@@ -408,7 +410,7 @@ export const QuickVaultEntryModal: React.FC<QuickVaultEntryModalProps> = ({
             {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
             {isSaving
               ? 'Menyimpan...'
-              : accessToken
+              : accessToken || driveRemembered
               ? 'Simpan'
               : 'Hubungkan & Simpan'}
           </button>

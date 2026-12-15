@@ -125,6 +125,8 @@ interface VaultDashboardProps {
   configLoaded: boolean;
   passphrase: string | null;
   accessToken: string | null;
+  driveRemembered?: boolean;
+  rememberedDriveEmail?: string;
   driveQuota: DriveStorageQuota | null;
   externalError?: string | null;
   onClearExternalError?: () => void;
@@ -166,6 +168,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   configLoaded,
   passphrase,
   accessToken,
+  driveRemembered = false,
+  rememberedDriveEmail = '',
   driveQuota,
   externalError,
   onClearExternalError,
@@ -1554,11 +1558,12 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                 <span>{isSigningIn ? 'Masuk...' : 'Masuk Akun'}</span>
               </button>
             ) : (
-              !accessToken && (
+              !accessToken &&
+              !driveRemembered && (
                 <button
                   type="button"
                   onClick={() => void onRefreshDriveAuth()}
-                  title="Hubungkan izin Google Drive untuk unggah otomatis dan unduh file"
+                  title="Hubungkan izin Google Drive sekali untuk unggah otomatis dan unduh file"
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-900 bg-amber-300 border-2 border-amber-600 rounded-xl hover:bg-amber-200 transition-colors cursor-pointer whitespace-nowrap shrink-0 vault-3d-preserve"
                 >
                   <HardDrive className="w-3.5 h-3.5" />
@@ -1694,17 +1699,17 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             </div>
           )}
 
-          {/* Inline Google Drive Connection Banner when Drive token is not yet active in this session */}
-          {!isGuest && !accessToken && (
+          {/* Inline Google Drive Connection Banner (shown only if Drive has never been linked for this account) */}
+          {!isGuest && !accessToken && !driveRemembered && (
             <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border-2 border-emerald-500/45 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start gap-3">
                 <HardDrive className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
                 <div className="text-xs text-slate-700 dark:text-slate-300">
                   <p className="font-semibold text-slate-900 dark:text-white">
-                    Hubungkan Google Drive untuk Unggah Otomatis
+                    Hubungkan Google Drive (Cukup 1 Kali)
                   </p>
                   <p className="text-slate-600 dark:text-slate-400 mt-0.5">
-                    Klik Hubungkan Drive sekali agar file yang Anda pilih langsung otomatis dikompresi, dienkripsi, dan masuk ke folder BrankasDrive Vault.
+                    Klik Hubungkan Drive sekali agar akun ini diingat permanen dan file Anda langsung dikompresi, dienkripsi, dan masuk ke folder BrankasDrive Vault.
                   </p>
                 </div>
               </div>
@@ -2212,19 +2217,26 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                     BrankasDrive Vault
                   </span>{' '}
                   di Google Drive akun{' '}
-                  <span className="font-mono text-slate-900 dark:text-slate-200">{userEmail}</span>.
+                  <span className="font-mono text-slate-900 dark:text-slate-200">
+                    {rememberedDriveEmail || userEmail}
+                  </span>
+                  .
                 </p>
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs">
                   <span className="text-slate-600 dark:text-slate-400">
-                    Status Sesi Drive:{' '}
+                    Status Koneksi Drive:{' '}
                     <strong
                       className={
-                        accessToken
+                        accessToken || driveRemembered
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-amber-600 dark:text-amber-400'
                       }
                     >
-                      {accessToken ? 'Terhubung' : 'Perlu Hubungkan Ulang'}
+                      {accessToken
+                        ? 'Terhubung & Aktif'
+                        : driveRemembered
+                        ? 'Terhubung & Diingat Akun'
+                        : 'Belum Dihubungkan'}
                     </strong>
                   </span>
                   <button
@@ -2233,7 +2245,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    Segarkan Izin Drive
+                    {driveRemembered ? 'Perbarui Sesi Drive' : 'Hubungkan Google Drive'}
                   </button>
                 </div>
               </div>
@@ -2253,7 +2265,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         layoutMode={layoutMode}
         themeMode={themeMode}
         passphraseUnlocked={Boolean(passphrase)}
-        driveConnected={Boolean(accessToken)}
+        driveConnected={Boolean(accessToken || driveRemembered)}
         driveQuota={driveQuota}
         onChangeLayout={setLayoutMode}
         onChangeTheme={onChangeTheme}
@@ -2297,6 +2309,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         ownerEmail={userEmail}
         passphrase={passphrase}
         accessToken={accessToken}
+        driveRemembered={driveRemembered}
         cachedFolderId={vaultConfig?.driveFolderId || ''}
         onFolderResolved={onFolderResolved}
         onRequestUnlock={() => {
@@ -2318,6 +2331,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         ownerEmail={userEmail}
         passphrase={passphrase}
         accessToken={accessToken}
+        driveRemembered={driveRemembered}
         cachedFolderId={vaultConfig?.driveFolderId || ''}
         onFolderResolved={onFolderResolved}
         onRequestUnlock={() => {

@@ -51,6 +51,7 @@ interface UploadPipelineModalProps {
   ownerEmail: string;
   passphrase: string | null;
   accessToken: string | null;
+  driveRemembered?: boolean;
   cachedFolderId: string;
   onFolderResolved: (folderId: string) => void;
   onRequestUnlock: () => void;
@@ -68,6 +69,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
   ownerEmail,
   passphrase,
   accessToken,
+  driveRemembered = false,
   cachedFolderId,
   onFolderResolved,
   onRequestUnlock,
@@ -437,18 +439,20 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
 
         <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-3.5">
           {/* Drive Connection & Auto-Upload Status Strip */}
-          {accessToken ? (
+          {accessToken || driveRemembered ? (
             <div className="px-3.5 py-2.5 rounded-xl bg-white/85 border border-emerald-600/45 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
                 <div className="min-w-0">
                   <p className="text-xs font-bold text-emerald-950 truncate">
-                    Google Drive Terhubung ({ownerEmail})
+                    Google Drive Terhubung &amp; Diingat ({ownerEmail})
                   </p>
                   <p className="text-[11px] text-slate-700">
-                    {autoUpload
-                      ? 'File yang dipilih langsung otomatis dikompresi, dienkripsi & masuk ke Google Drive akun Anda.'
-                      : 'Tandai file yang ingin diunggah lalu klik Unggah Sekaligus.'}
+                    {accessToken
+                      ? autoUpload
+                        ? 'File yang dipilih langsung otomatis dikompresi, dienkripsi & masuk ke Google Drive akun Anda.'
+                        : 'Tandai file yang ingin diunggah lalu klik Unggah Sekaligus.'
+                      : 'Akun Drive sudah diingat. Tandai file lalu klik Unggah Sekaligus untuk langsung mengunggah.'}
                   </p>
                 </div>
               </div>
@@ -471,7 +475,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                     Hubungkan Drive ({ownerEmail})
                   </p>
                   <p className="text-[11px] text-slate-700 leading-snug">
-                    Klik Hubungkan Drive sekali agar file langsung otomatis masuk ke folder BrankasDrive Vault di Google Drive akun Anda sendiri.
+                    Klik Hubungkan Drive sekali saja agar akun ini diingat dan file langsung masuk ke folder BrankasDrive Vault.
                   </p>
                 </div>
               </div>
@@ -754,7 +758,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
               >
                 {isProcessing
                   ? 'Mengunggah...'
-                  : !accessToken
+                  : !accessToken && !driveRemembered
                   ? `Hubungkan & Unggah (${markedCount > 0 ? markedCount : pendingCount})`
                   : `Unggah Sekaligus (${markedCount > 0 ? markedCount : pendingCount})`}
               </button>

@@ -48,6 +48,29 @@
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp of the last status or profile update."
+        },
+        "driveConnected": {
+          "type": "boolean",
+          "description": "Whether this account has linked Google Drive at least once."
+        },
+        "driveConnectedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when Google Drive was connected for this account."
+        },
+        "driveEmail": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Google account email linked to Google Drive."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the most recent sign-in attempt."
+        },
+        "loginAttempts": {
+          "type": "integer",
+          "description": "Total recorded sign-in attempts by this account."
         }
       },
       "required": ["uid", "email", "displayName", "photoURL", "role", "enabled", "requestedAt", "updatedAt"]

@@ -269,7 +269,7 @@ export const ChatGPTSettingsPopup: React.FC<ChatGPTSettingsPopupProps> = ({
               <HardDrive className="w-4 h-4 text-emerald-800 shrink-0" />
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-slate-900 truncate">
-                  Drive ({driveConnected ? 'Terhubung' : 'Belum Terhubung'})
+                  Drive ({driveConnected ? 'Terhubung & Diingat' : 'Belum Terhubung'})
                 </p>
                 <p className="text-[11px] text-slate-600 font-mono truncate">
                   {driveQuota?.limit
@@ -284,7 +284,7 @@ export const ChatGPTSettingsPopup: React.FC<ChatGPTSettingsPopupProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg vault-btn-secondary cursor-pointer shrink-0"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              Segarkan
+              {driveConnected ? 'Sesi' : 'Hubungkan'}
             </button>
           </div>
 

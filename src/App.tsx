@@ -21,11 +21,12 @@ import {
   verifyPassphraseCanary,
   wrapSessionPassphrase,
 } from './lib/cryptoVault';
-import { fetchDriveQuota } from './lib/driveClient';
+import { ensureVaultFolder, fetchDriveQuota } from './lib/driveClient';
 import {
   getVaultConfig,
   hasAnyVaultFiles,
   isOwnerEmail,
+  markMemberDriveConnected,
   saveVaultConfig,
   subscribeAllMembers,
   subscribeAppSettings,
@@ -72,7 +73,11 @@ function BrankasApp() {
   const pendingPassphraseRef = useRef<string | null>(null);
   const isSigningInRef = useRef(false);
   const [driveQuota, setDriveQuota] = useState<DriveStorageQuota | null>(null);
+  const [driveMemoryConnected, setDriveMemoryConnected] = useState(false);
+  const [driveMemoryEmail, setDriveMemoryEmail] = useState('');
   const [externalError, setExternalError] = useState<string | null>(null);
+  const justSignedInUidRef = useRef<string | null>(null);
+  const resolvingFolderUidRef = useRef<string | null>(null);
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
   const [appSettings, setAppSettings] = useState<AppSettingsRecord>({
     ...DEFAULT_APP_SETTINGS,
@@ -84,6 +89,47 @@ function BrankasApp() {
     const params = new URLSearchParams(window.location.search);
     return params.get('resetVault') === '1' || params.get('mode') === 'resetPassword';
   });
+
+  const readDriveMemory = useCallback((uid: string): { connected: boolean; email: string; folderId: string } | null => {
+    try {
+      const raw = localStorage.getItem(`brankas_drive_mem_${uid}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { connected?: boolean; email?: string; folderId?: string };
+      if (!parsed.connected) return null;
+      return {
+        connected: true,
+        email: (parsed.email || '').trim().toLowerCase(),
+        folderId: parsed.folderId || '',
+      };
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const writeDriveMemory = useCallback((uid: string, email: string, folderId = '') => {
+    const normalizedEmail = email.trim().toLowerCase();
+    setDriveMemoryConnected(true);
+    if (normalizedEmail) {
+      setDriveMemoryEmail(normalizedEmail);
+    }
+    try {
+      const prevRaw = localStorage.getItem(`brankas_drive_mem_${uid}`);
+      const prev = prevRaw
+        ? (JSON.parse(prevRaw) as { folderId?: string; email?: string })
+        : {};
+      localStorage.setItem(
+        `brankas_drive_mem_${uid}`,
+        JSON.stringify({
+          connected: true,
+          email: normalizedEmail || prev.email || '',
+          folderId: folderId || prev.folderId || '',
+          updatedAtMs: Date.now(),
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -123,6 +169,8 @@ function BrankasApp() {
         setPassphrase(null);
         pendingPassphraseRef.current = null;
         setDriveQuota(null);
+        setDriveMemoryConnected(false);
+        setDriveMemoryEmail('');
         setExternalError(null);
         setAuthReady(true);
       }
@@ -135,17 +183,57 @@ function BrankasApp() {
     let active = true;
     let unsubOwn: (() => void) | undefined;
 
+    const existingLocalMem = readDriveMemory(user.uid);
+    if (existingLocalMem) {
+      setDriveMemoryConnected(true);
+      setDriveMemoryEmail(existingLocalMem.email || user.email || '');
+    } else {
+      setDriveMemoryConnected(false);
+      setDriveMemoryEmail('');
+    }
+
+    const sessionPingKey = `brankas_session_ping_${user.uid}`;
+    let shouldRecordAttempt = justSignedInUidRef.current === user.uid;
+    justSignedInUidRef.current = null;
+    if (!shouldRecordAttempt) {
+      try {
+        if (!sessionStorage.getItem(sessionPingKey)) {
+          shouldRecordAttempt = true;
+          sessionStorage.setItem(sessionPingKey, '1');
+        }
+      } catch {
+        // ignore sessionStorage issues
+      }
+    } else {
+      try {
+        sessionStorage.setItem(sessionPingKey, '1');
+      } catch {
+        // ignore
+      }
+    }
+
+    const activeToken = getCachedAccessToken();
     setMemberLoading(true);
-    syncMemberOnLogin(user)
+    syncMemberOnLogin(user, {
+      recordAttempt: shouldRecordAttempt,
+      driveConnected: Boolean(activeToken),
+      driveEmail: user.email || '',
+    })
       .then((initialRecord) => {
         if (!active) return;
         setMemberRecord(initialRecord);
+        if (initialRecord.driveConnected) {
+          writeDriveMemory(user.uid, initialRecord.driveEmail || user.email || '', '');
+        }
         setMemberLoading(false);
 
         unsubOwn = subscribeOwnMember(user.uid, (liveMember) => {
           if (!active) return;
           if (liveMember) {
             setMemberRecord(liveMember);
+            if (liveMember.driveConnected) {
+              writeDriveMemory(user.uid, liveMember.driveEmail || user.email || '', '');
+            }
             if (!liveMember.enabled && !isOwnerEmail(user.email)) {
               setPassphrase(null);
             }
@@ -162,7 +250,7 @@ function BrankasApp() {
       active = false;
       unsubOwn?.();
     };
-  }, [user]);
+  }, [user, readDriveMemory, writeDriveMemory]);
 
   const owner = isOwnerEmail(user?.email);
   const hasActiveAccess = Boolean(user && (owner || memberRecord?.enabled));
@@ -331,7 +419,18 @@ function BrankasApp() {
   }, [user, hasActiveAccess, owner]);
 
   useEffect(() => {
-    if (!accessToken || !hasActiveAccess) return;
+    if (!accessToken || !user) return;
+    const email = user.email || '';
+    writeDriveMemory(user.uid, email, vaultConfig?.driveFolderId || '');
+
+    if (memberRecord && !memberRecord.driveConnected) {
+      void markMemberDriveConnected(user.uid, email).catch(() => {
+        // non-blocking
+      });
+    }
+
+    if (!hasActiveAccess) return;
+
     fetchDriveQuota(accessToken)
       .then((q) => {
         if (q) setDriveQuota(q);
@@ -339,7 +438,46 @@ function BrankasApp() {
       .catch(() => {
         // Optional quota display
       });
-  }, [accessToken, hasActiveAccess]);
+
+    if (
+      configLoaded &&
+      vaultConfig &&
+      !vaultConfig.driveFolderId &&
+      resolvingFolderUidRef.current !== user.uid
+    ) {
+      resolvingFolderUidRef.current = user.uid;
+      ensureVaultFolder(accessToken)
+        .then((folderId) => {
+          if (!folderId) return;
+          writeDriveMemory(user.uid, email, folderId);
+          return saveVaultConfig(
+            user.uid,
+            vaultConfig.canaryCiphertext,
+            vaultConfig.canarySalt,
+            vaultConfig.canaryIv,
+            folderId
+          ).then(() => {
+            setVaultConfig((prev) => (prev ? { ...prev, driveFolderId: folderId } : prev));
+          });
+        })
+        .catch(() => {
+          // Will retry on upload if needed
+        })
+        .finally(() => {
+          if (resolvingFolderUidRef.current === user.uid) {
+            resolvingFolderUidRef.current = null;
+          }
+        });
+    }
+  }, [
+    accessToken,
+    hasActiveAccess,
+    user,
+    memberRecord,
+    configLoaded,
+    vaultConfig,
+    writeDriveMemory,
+  ]);
 
   const handleSignIn = useCallback(
     async (initialPassphrase?: string, emailHint?: string): Promise<GoogleSignInResult> => {
@@ -356,6 +494,10 @@ function BrankasApp() {
       pendingPassphraseRef.current = initialPassphrase || null;
       try {
         const result = await googleSignIn(emailHint);
+        justSignedInUidRef.current = result.user.uid;
+        if (result.accessToken) {
+          writeDriveMemory(result.user.uid, result.user.email || '', '');
+        }
         setUser(result.user);
         setAccessToken(result.accessToken);
         return { ok: true };
@@ -374,7 +516,7 @@ function BrankasApp() {
         setIsSigningIn(false);
       }
     },
-    []
+    [writeDriveMemory]
   );
 
   const handleVerifyGoogleForReset = useCallback(async (targetEmail: string): Promise<boolean> => {
@@ -392,6 +534,10 @@ function BrankasApp() {
           `Akun Google yang dipilih (${signedEmail}) tidak sama dengan ${targetEmail}. Pilih akun yang sesuai.`
         );
       }
+      justSignedInUidRef.current = result.user.uid;
+      if (result.accessToken) {
+        writeDriveMemory(result.user.uid, result.user.email || '', '');
+      }
       setUser(result.user);
       setAccessToken(result.accessToken);
       setResetDeepLinkOpen(true);
@@ -403,13 +549,19 @@ function BrankasApp() {
       isSigningInRef.current = false;
       setIsSigningIn(false);
     }
-  }, []);
+  }, [writeDriveMemory]);
 
   const handleRefreshDriveAuth = useCallback(async (): Promise<string | null> => {
     setExternalError(null);
     try {
       const token = await refreshDriveToken(user?.email || undefined);
       setAccessToken(token);
+      if (user) {
+        writeDriveMemory(user.uid, user.email || '', vaultConfig?.driveFolderId || '');
+        void markMemberDriveConnected(user.uid, user.email || '').catch(() => {
+          // non-blocking
+        });
+      }
       return token;
     } catch (err: unknown) {
       setExternalError(
@@ -417,7 +569,7 @@ function BrankasApp() {
       );
       return null;
     }
-  }, [user?.email]);
+  }, [user, vaultConfig?.driveFolderId, writeDriveMemory]);
 
   const handleSetPassphrase = useCallback(
     async (
@@ -456,6 +608,7 @@ function BrankasApp() {
   const handleFolderResolved = useCallback(
     (folderId: string) => {
       if (!user || !vaultConfig) return;
+      writeDriveMemory(user.uid, user.email || '', folderId);
       if (vaultConfig.driveFolderId === folderId) return;
       void saveVaultConfig(
         user.uid,
@@ -467,7 +620,7 @@ function BrankasApp() {
         setVaultConfig((prev) => (prev ? { ...prev, driveFolderId: folderId } : prev));
       });
     },
-    [user, vaultConfig]
+    [user, vaultConfig, writeDriveMemory]
   );
 
   const handleLogout = useCallback(async () => {
@@ -550,6 +703,15 @@ function BrankasApp() {
     );
   }
 
+  const driveRemembered = Boolean(
+    accessToken ||
+      memberRecord?.driveConnected ||
+      vaultConfig?.driveFolderId ||
+      driveMemoryConnected
+  );
+  const rememberedDriveEmail =
+    memberRecord?.driveEmail || driveMemoryEmail || user.email || '';
+
   return (
     <VaultDashboard
       userEmail={user.email || ''}
@@ -566,6 +728,8 @@ function BrankasApp() {
       configLoaded={configLoaded}
       passphrase={passphrase}
       accessToken={accessToken}
+      driveRemembered={driveRemembered}
+      rememberedDriveEmail={rememberedDriveEmail}
       driveQuota={driveQuota}
       externalError={externalError}
       onClearExternalError={() => setExternalError(null)}
