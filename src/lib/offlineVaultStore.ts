@@ -1,9 +1,11 @@
+import { Sha256Snapshot } from './cryptoVault';
 import { EntryKind, FileCategory } from '../types/vault';
 
 const DB_NAME = 'brankasdrive_offline_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const CACHE_STORE = 'encrypted_containers';
 const QUEUE_STORE = 'pending_uploads';
+const ACTIVE_UPLOAD_STORE = 'active_upload_tasks';
 
 export interface OfflineQueuedUpload {
   fileId: string;
@@ -25,6 +27,40 @@ export interface OfflineQueuedUpload {
   createdAtMs: number;
 }
 
+export interface Vlt2ResumeCheckpoint {
+  fileId: string;
+  driveFileName: string;
+  folderId: string;
+  sessionUri: string;
+  totalEncryptedSize: number;
+  chunkCount: number;
+  saltBase64: string;
+  baseIvBase64: string;
+  uploadedOffset: number;
+  nextChunkIndex: number;
+  pendingTailBase64: string;
+  sha256Snapshot: Sha256Snapshot;
+}
+
+export interface PersistedUploadTask {
+  localId: string;
+  ownerUid: string;
+  targetCardId: string | null;
+  file?: File;
+  fileName: string;
+  fileSize: number;
+  fileType: string;
+  selected: boolean;
+  stage: 'antre' | 'kompresi' | 'enkripsi' | 'unggah' | 'selesai' | 'offline_queued' | 'gagal';
+  progress: number;
+  compressedSize?: number;
+  encryptedSize?: number;
+  compressionAlgo?: 'gzip' | 'none';
+  error?: string;
+  createdAtMs: number;
+  resumeCheckpoint?: Vlt2ResumeCheckpoint;
+}
+
 function openOfflineDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
@@ -39,6 +75,10 @@ function openOfflineDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(QUEUE_STORE)) {
         const store = db.createObjectStore(QUEUE_STORE, { keyPath: 'fileId' });
+        store.createIndex('by_owner', 'ownerUid', { unique: false });
+      }
+      if (!db.objectStoreNames.contains(ACTIVE_UPLOAD_STORE)) {
+        const store = db.createObjectStore(ACTIVE_UPLOAD_STORE, { keyPath: 'localId' });
         store.createIndex('by_owner', 'ownerUid', { unique: false });
       }
     };
@@ -173,6 +213,58 @@ export async function removeOfflineUpload(fileId: string): Promise<void> {
     });
     db.close();
     dispatchOfflineQueueChanged();
+  } catch {
+    // ignore
+  }
+}
+
+export async function savePersistedUploadTask(task: PersistedUploadTask): Promise<void> {
+  try {
+    const db = await openOfflineDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(ACTIVE_UPLOAD_STORE, 'readwrite');
+      tx.objectStore(ACTIVE_UPLOAD_STORE).put(task);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Non-fatal if browser blocks persisting File handle
+  }
+}
+
+export async function loadPersistedUploadTasks(ownerUid: string): Promise<PersistedUploadTask[]> {
+  try {
+    const db = await openOfflineDb();
+    const tasks = await new Promise<PersistedUploadTask[]>((resolve, reject) => {
+      const tx = db.transaction(ACTIVE_UPLOAD_STORE, 'readonly');
+      const idx = tx.objectStore(ACTIVE_UPLOAD_STORE).index('by_owner');
+      const req = idx.getAll(ownerUid);
+      req.onsuccess = () => {
+        const list = ((req.result || []) as PersistedUploadTask[]).sort(
+          (a, b) => a.createdAtMs - b.createdAtMs
+        );
+        resolve(list);
+      };
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return tasks;
+  } catch {
+    return [];
+  }
+}
+
+export async function removePersistedUploadTask(localId: string): Promise<void> {
+  try {
+    const db = await openOfflineDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(ACTIVE_UPLOAD_STORE, 'readwrite');
+      tx.objectStore(ACTIVE_UPLOAD_STORE).delete(localId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
   } catch {
     // ignore
   }

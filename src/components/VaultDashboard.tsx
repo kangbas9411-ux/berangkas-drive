@@ -20,6 +20,7 @@ import {
   KeyRound,
   LayoutGrid,
   List,
+  Loader2,
   Lock,
   LogOut,
   Menu,
@@ -32,10 +33,12 @@ import {
   SlidersHorizontal,
   Trash2,
   Upload,
+  UploadCloud,
   Users,
   X,
 } from 'lucide-react';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { usePersistentUploadManager } from '../hooks/usePersistentUploadManager';
 import {
   computeSha256Hex,
   createPassphraseCanary,
@@ -628,6 +631,21 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
       void syncOfflineQueue(false);
     }
   }, [accessToken, isOnline, offlineQueueCount, syncOfflineQueue]);
+
+  const uploadManager = usePersistentUploadManager({
+    ownerUid: isFeatureLocked ? '' : userUid,
+    ownerEmail: userEmail,
+    passphrase,
+    accessToken,
+    cachedFolderId: vaultConfig?.driveFolderId || '',
+    onFolderResolved,
+    onRequestUnlock: () => {
+      setUploadOpen(false);
+      setPassModalOpen(true);
+    },
+    onRequestDriveAuth: onRefreshDriveAuth,
+    onClearDriveError: onClearExternalError,
+  });
 
   // Change passphrase state
   const [newPass, setNewPass] = useState('');
@@ -1855,113 +1873,198 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             </div>
           )}
 
-          {section === 'vault' && (
-            <div className="space-y-5 sm:space-y-7 min-w-0">
-              {/* Top Stats Strip - 3D Solid Rendered Blocks */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 vault-3d-preserve">
-                <div className="bg-[#1D4ED8] text-white border border-blue-400/40 rounded-2xl p-3.5 sm:p-5 min-w-0 shadow-[0_6px_0_#1E3A8A,0_12px_20px_-6px_rgba(29,78,216,0.38)] sm:shadow-[0_7px_0_#1E3A8A,0_14px_24px_-6px_rgba(29,78,216,0.38)]">
-                  <p className="text-[11px] sm:text-xs font-medium text-blue-100 truncate">
-                    Total Item Brankas
-                  </p>
-                  <p className="font-display text-xl sm:text-2xl font-bold text-white tabular-nums mt-1 sm:mt-1.5 truncate">
-                    {stats.count}
-                  </p>
-                  <p className="text-[11px] sm:text-xs text-blue-100/85 mt-0.5 sm:mt-1 truncate">
-                    {allMenuCards.length} kartu aktif
-                  </p>
+          {/* Persistent Background Upload & Resume Strip */}
+          {!isFeatureLocked &&
+            (uploadManager.isProcessing ||
+              uploadManager.summary.pendingCount > 0 ||
+              (uploadManager.summary.doneCount > 0 && !uploadOpen)) && (
+              <div className="p-3 sm:p-3.5 rounded-2xl bg-white dark:bg-[#111827] border-2 border-emerald-500/45 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  {uploadManager.isProcessing ? (
+                    <Loader2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-spin mt-0.5 shrink-0" />
+                  ) : uploadManager.summary.pendingCount > 0 ? (
+                    <UploadCloud className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
+                  )}
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {uploadManager.isProcessing
+                        ? `Mengunggah di latar (${uploadManager.summary.doneCount}/${uploadManager.summary.total} file · ${uploadManager.summary.avgProgress}%)`
+                        : uploadManager.summary.pendingCount > 0
+                        ? `${uploadManager.summary.pendingCount} unggahan tersimpan siap dilanjutkan${
+                            uploadManager.summary.hasResumableCheckpoint
+                              ? ' (lanjut dari potongan terakhir)'
+                              : ''
+                          }`
+                        : `${uploadManager.summary.doneCount} file selesai diunggah ke Google Drive`}
+                    </p>
+                    {uploadManager.isProcessing && (
+                      <div className="w-full h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-600 transition-all duration-200"
+                          style={{ width: `${uploadManager.summary.avgProgress}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
                 </div>
 
-                <div className="bg-[#334155] text-white border border-slate-400/30 rounded-2xl p-3.5 sm:p-5 min-w-0 shadow-[0_6px_0_#0F172A,0_12px_20px_-6px_rgba(15,23,42,0.35)] sm:shadow-[0_7px_0_#0F172A,0_14px_24px_-6px_rgba(15,23,42,0.35)]">
-                  <p className="text-[11px] sm:text-xs font-medium text-slate-200 truncate">
-                    Ukuran Data Asli
-                  </p>
-                  <p className="font-display text-xl sm:text-2xl font-bold text-white font-mono tabular-nums mt-1 sm:mt-1.5 truncate">
-                    {formatBytes(stats.originalTotal)}
-                  </p>
-                  <p className="text-[11px] sm:text-xs text-slate-300 mt-0.5 sm:mt-1 truncate">
-                    Sebelum kompresi
-                  </p>
-                </div>
-
-                <div className="bg-[#0E7490] text-white border border-cyan-300/35 rounded-2xl p-3.5 sm:p-5 min-w-0 shadow-[0_6px_0_#164E63,0_12px_20px_-6px_rgba(14,116,144,0.38)] sm:shadow-[0_7px_0_#164E63,0_14px_24px_-6px_rgba(14,116,144,0.38)]">
-                  <p className="text-[11px] sm:text-xs font-medium text-cyan-100 truncate">
-                    Terpakai di Drive
-                  </p>
-                  <p className="font-display text-xl sm:text-2xl font-bold text-white font-mono tabular-nums mt-1 sm:mt-1.5 truncate">
-                    {formatBytes(stats.storedTotal)}
-                  </p>
-                  <p className="text-[11px] sm:text-xs text-cyan-100/85 mt-0.5 sm:mt-1 truncate">
-                    {driveQuota?.limit
-                      ? `Kuota: ${formatBytes(driveQuota.usage ?? 0)} / ${formatBytes(
-                          driveQuota.limit
-                        )}`
-                      : 'Kontainer .vlt terenkripsi'}
-                  </p>
-                </div>
-
-                <div className="bg-[#047857] text-white border border-emerald-300/35 rounded-2xl p-3.5 sm:p-5 min-w-0 shadow-[0_6px_0_#064E3B,0_12px_20px_-6px_rgba(4,120,87,0.38)] sm:shadow-[0_7px_0_#064E3B,0_14px_24px_-6px_rgba(4,120,87,0.38)]">
-                  <p className="text-[11px] sm:text-xs font-medium text-emerald-100 truncate">
-                    Efisiensi Kompresi
-                  </p>
-                  <p className="font-display text-xl sm:text-2xl font-bold text-white font-mono tabular-nums mt-1 sm:mt-1.5 truncate">
-                    {stats.savingsPct}%
-                  </p>
-                  <p className="text-[11px] sm:text-xs text-emerald-100/90 font-mono tabular-nums mt-0.5 sm:mt-1 truncate">
-                    Hemat {formatBytes(stats.savedBytes)} lossless
-                  </p>
+                <div className="flex items-center gap-2 shrink-0">
+                  {!uploadManager.isProcessing && uploadManager.summary.pendingCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void uploadManager.startUpload()}
+                      className="px-3 py-1.5 text-xs font-bold rounded-xl vault-btn-save cursor-pointer whitespace-nowrap"
+                    >
+                      Lanjutkan Unggah
+                    </button>
+                  )}
+                  {(uploadManager.isProcessing || uploadManager.summary.pendingCount > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => setUploadOpen(true)}
+                      className="px-3 py-1.5 text-xs font-semibold rounded-xl vault-btn-secondary cursor-pointer whitespace-nowrap"
+                    >
+                      Lihat Antrean
+                    </button>
+                  )}
+                  {!uploadManager.isProcessing &&
+                    uploadManager.summary.pendingCount === 0 &&
+                    uploadManager.summary.doneCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={uploadManager.clearFinished}
+                        className="px-3 py-1.5 text-xs font-semibold rounded-xl vault-btn-secondary cursor-pointer whitespace-nowrap"
+                      >
+                        Tutup
+                      </button>
+                    )}
                 </div>
               </div>
+            )}
 
-              {/* Either 3D Solid Menu Cards Overview OR Windows Explorer-style Selected Card Workspace */}
+          {section === 'vault' && (
+            <div className="space-y-4 sm:space-y-6 min-w-0">
+              {/* Either 3D Solid Menu Cards Overview (with 4 summary stats) OR Selected Card Workspace (no 4 stats boxes) */}
               {!activeCard ? (
                 <>
-                  <section className="space-y-4 min-w-0">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  {/* Top Stats Strip - 3D Solid Rendered Blocks (Hidden when inside an opened card) */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4 vault-3d-preserve">
+                    <div className="bg-[#1D4ED8] text-white border border-blue-400/40 rounded-2xl p-3 sm:p-5 min-w-0 shadow-[0_5px_0_#1E3A8A,0_10px_18px_-6px_rgba(29,78,216,0.35)] sm:shadow-[0_7px_0_#1E3A8A,0_14px_24px_-6px_rgba(29,78,216,0.38)]">
+                      <p className="text-[11px] sm:text-xs font-medium text-blue-100 truncate">
+                        Total Item Brankas
+                      </p>
+                      <p className="font-display text-lg sm:text-2xl font-bold text-white tabular-nums mt-0.5 sm:mt-1.5 truncate">
+                        {stats.count}
+                      </p>
+                      <p className="text-[10px] sm:text-xs text-blue-100/85 mt-0.5 sm:mt-1 truncate">
+                        {allMenuCards.length} kartu aktif
+                      </p>
+                    </div>
+
+                    <div className="bg-[#334155] text-white border border-slate-400/30 rounded-2xl p-3 sm:p-5 min-w-0 shadow-[0_5px_0_#0F172A,0_10px_18px_-6px_rgba(15,23,42,0.32)] sm:shadow-[0_7px_0_#0F172A,0_14px_24px_-6px_rgba(15,23,42,0.35)]">
+                      <p className="text-[11px] sm:text-xs font-medium text-slate-200 truncate">
+                        Ukuran Data Asli
+                      </p>
+                      <p className="font-display text-lg sm:text-2xl font-bold text-white font-mono tabular-nums mt-0.5 sm:mt-1.5 truncate">
+                        {formatBytes(stats.originalTotal)}
+                      </p>
+                      <p className="text-[10px] sm:text-xs text-slate-300 mt-0.5 sm:mt-1 truncate">
+                        Sebelum kompresi
+                      </p>
+                    </div>
+
+                    <div className="bg-[#0E7490] text-white border border-cyan-300/35 rounded-2xl p-3 sm:p-5 min-w-0 shadow-[0_5px_0_#164E63,0_10px_18px_-6px_rgba(14,116,144,0.35)] sm:shadow-[0_7px_0_#164E63,0_14px_24px_-6px_rgba(14,116,144,0.38)]">
+                      <p className="text-[11px] sm:text-xs font-medium text-cyan-100 truncate">
+                        Terpakai di Drive
+                      </p>
+                      <p className="font-display text-lg sm:text-2xl font-bold text-white font-mono tabular-nums mt-0.5 sm:mt-1.5 truncate">
+                        {formatBytes(stats.storedTotal)}
+                      </p>
+                      <p className="text-[10px] sm:text-xs text-cyan-100/85 mt-0.5 sm:mt-1 truncate">
+                        {driveQuota?.limit
+                          ? `Kuota: ${formatBytes(driveQuota.usage ?? 0)} / ${formatBytes(
+                              driveQuota.limit
+                            )}`
+                          : 'Kontainer .vlt terenkripsi'}
+                      </p>
+                    </div>
+
+                    <div className="bg-[#047857] text-white border border-emerald-300/35 rounded-2xl p-3 sm:p-5 min-w-0 shadow-[0_5px_0_#064E3B,0_10px_18px_-6px_rgba(4,120,87,0.35)] sm:shadow-[0_7px_0_#064E3B,0_14px_24px_-6px_rgba(4,120,87,0.38)]">
+                      <p className="text-[11px] sm:text-xs font-medium text-emerald-100 truncate">
+                        Efisiensi Kompresi
+                      </p>
+                      <p className="font-display text-lg sm:text-2xl font-bold text-white font-mono tabular-nums mt-0.5 sm:mt-1.5 truncate">
+                        {stats.savingsPct}%
+                      </p>
+                      <p className="text-[10px] sm:text-xs text-emerald-100/90 font-mono tabular-nums mt-0.5 sm:mt-1 truncate">
+                        Hemat {formatBytes(stats.savedBytes)} lossless
+                      </p>
+                    </div>
+                  </div>
+
+                  <section className="space-y-3.5 sm:space-y-4 min-w-0">
+                    <div className="flex items-center justify-between gap-2.5">
                       <div className="min-w-0">
-                        <h1 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                        <h1 className="font-display text-base sm:text-xl font-bold text-slate-900 dark:text-white truncate">
                           Menu Kartu Berangkas
                         </h1>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          Pilih kartu 3D untuk membuka ruang folder terkompresi dan terenkripsi di Google Drive.
+                        <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                          Pilih kategori untuk membuka isinya di Drive.
                         </p>
                       </div>
 
-                      <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl self-start shrink-0">
+                      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => setLayoutMode('grid')}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                            layoutMode === 'grid'
-                              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                          }`}
+                          onClick={() => {
+                            setEditingCard(null);
+                            setCreateCardOpen(true);
+                          }}
+                          className="sm:hidden inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl shadow-xs cursor-pointer whitespace-nowrap"
                         >
-                          <LayoutGrid className="w-3.5 h-3.5" />
-                          Berjajar
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Kartu Baru</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setLayoutMode('list')}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
-                            layoutMode === 'list'
-                              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                          }`}
-                        >
-                          <List className="w-3.5 h-3.5" />
-                          Menurun
-                        </button>
+
+                        <div className="hidden sm:inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setLayoutMode('grid')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                              layoutMode === 'grid'
+                                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            <LayoutGrid className="w-3.5 h-3.5" />
+                            Berjajar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLayoutMode('list')}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer ${
+                              layoutMode === 'list'
+                                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            <List className="w-3.5 h-3.5" />
+                            Menurun
+                          </button>
+                        </div>
                       </div>
                     </div>
 
-                    {/* 6 Solid 3D Menu Cards + Custom Cards */}
+                    {/* 6 Solid 3D Menu Cards + Custom Cards (2-column compact grid on mobile matching reference) */}
                     <div
                       className={`vault-3d-preserve ${
                         layoutMode === 'grid'
                           ? appSettings.gridColumns === '2'
-                            ? 'grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5'
-                            : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5'
-                          : 'grid grid-cols-1 gap-3.5 sm:gap-4'
+                            ? 'grid grid-cols-2 gap-2.5 sm:gap-5'
+                            : 'grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-5'
+                          : 'grid grid-cols-1 gap-3 sm:gap-4'
                       }`}
                     >
                       {allMenuCards.map((card, index) => {
@@ -1984,12 +2087,12 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                               theme.baseShadow
                             } hover:-translate-y-0.5 active:translate-y-1 ${
                               layoutMode === 'list'
-                                ? 'p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4'
-                                : 'p-4 sm:p-5 flex flex-col justify-between gap-4 sm:gap-5'
+                                ? 'p-3.5 sm:p-4 flex flex-row items-center justify-between gap-3 sm:gap-4'
+                                : 'p-3 sm:p-5 flex flex-col justify-between gap-2.5 sm:gap-5'
                             }`}
                           >
                             {/* Top specular edge highlight for 3D depth */}
-                            <div className="pointer-events-none absolute inset-x-4 top-1 h-[2px] rounded-full bg-white/30" />
+                            <div className="pointer-events-none absolute inset-x-3 sm:inset-x-4 top-1 h-[2px] rounded-full bg-white/30" />
 
                             <div
                               onClick={() => openCard(card.cardId)}
@@ -2003,21 +2106,21 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                               }}
                               className={`cursor-pointer focus:outline-none ${
                                 layoutMode === 'list'
-                                  ? 'flex items-center gap-4 flex-1 min-w-0'
-                                  : 'space-y-4'
+                                  ? 'flex items-center gap-3 sm:gap-4 flex-1 min-w-0'
+                                  : 'space-y-2.5 sm:space-y-4'
                               }`}
                             >
-                              <div className="flex items-start justify-between gap-3">
+                              <div className="flex items-start justify-between gap-2">
                                 <Card3DIcon
                                   cardId={card.cardId}
                                   icon={card.icon}
                                   color={card.color}
-                                  size={layoutMode === 'list' ? 'md' : 'lg'}
+                                  size={layoutMode === 'list' ? 'md' : 'responsive'}
                                 />
 
                                 {layoutMode === 'grid' && (
                                   <span
-                                    className={`px-2 py-0.5 rounded-lg font-mono text-xs font-semibold text-white/90 tabular-nums ${theme.badgeBg}`}
+                                    className={`px-1.5 sm:px-2 py-0.5 rounded-md sm:rounded-lg font-mono text-[10px] sm:text-xs font-semibold text-white/90 tabular-nums ${theme.badgeBg}`}
                                   >
                                     {String(index + 1).padStart(2, '0')}
                                   </span>
@@ -2025,29 +2128,29 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                               </div>
 
                               <div className="min-w-0">
-                                <h2 className="font-display text-lg font-bold text-white truncate">
+                                <h2 className="font-display text-sm sm:text-lg font-bold text-white truncate">
                                   {card.name}
                                 </h2>
-                                <p className="text-xs text-white/85 leading-relaxed mt-1 line-clamp-2">
+                                <p className="text-[11px] sm:text-xs text-white/85 leading-snug sm:leading-relaxed mt-0.5 sm:mt-1 line-clamp-2">
                                   {card.description}
                                 </p>
                               </div>
                             </div>
 
                             <div
-                              className={`flex items-center justify-between gap-3 ${
+                              className={`flex items-center justify-between gap-1.5 sm:gap-3 ${
                                 layoutMode === 'list'
-                                  ? 'sm:shrink-0 sm:border-l sm:border-white/20 sm:pl-4'
-                                  : 'pt-3 border-t border-white/20'
+                                  ? 'shrink-0 sm:border-l sm:border-white/20 sm:pl-4'
+                                  : 'pt-2 sm:pt-3 border-t border-white/20'
                               }`}
                             >
-                              <div className="text-xs text-white/90 font-mono tabular-nums flex items-center gap-2">
-                                <span>{metric.count} item</span>
-                                <span aria-hidden="true">·</span>
-                                <span>{formatBytes(metric.storedBytes)}</span>
+                              <div className="text-[11px] sm:text-xs text-white/90 font-mono tabular-nums flex items-center gap-1.5 min-w-0">
+                                <span className="font-semibold truncate">{metric.count} item</span>
+                                <span className="hidden sm:inline" aria-hidden="true">·</span>
+                                <span className="hidden sm:inline">{formatBytes(metric.storedBytes)}</span>
                               </div>
 
-                              <div className="flex items-center gap-1">
+                              <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
                                 {customObj && (
                                   <>
                                     <button
@@ -2057,26 +2160,27 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                                         setCreateCardOpen(true);
                                       }}
                                       aria-label={`Ubah kartu ${card.name}`}
-                                      className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-black/20 cursor-pointer"
+                                      className="p-1 sm:p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-black/20 cursor-pointer"
                                     >
-                                      <Pencil className="w-3.5 h-3.5" />
+                                      <Pencil className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => setDeleteCardTarget(customObj)}
                                       aria-label={`Hapus kartu ${card.name}`}
-                                      className="p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-black/25 cursor-pointer"
+                                      className="p-1 sm:p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-black/25 cursor-pointer"
                                     >
-                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <Trash2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                                     </button>
                                   </>
                                 )}
                                 <button
                                   type="button"
                                   onClick={() => openCard(card.cardId)}
-                                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-bold text-slate-900 bg-white hover:bg-slate-100 rounded-xl shadow-[0_2px_0_rgba(0,0,0,0.2)] cursor-pointer"
+                                  aria-label={`Buka ${card.name}`}
+                                  className="inline-flex items-center justify-center w-7 h-7 sm:w-auto sm:h-auto sm:gap-1 sm:px-3 sm:py-1.5 text-xs font-bold text-slate-900 bg-white hover:bg-slate-100 rounded-full sm:rounded-xl shadow-[0_2px_0_rgba(0,0,0,0.2)] cursor-pointer"
                                 >
-                                  <span>Buka</span>
+                                  <span className="hidden sm:inline">Buka</span>
                                   <ChevronRight className="w-3.5 h-3.5" />
                                 </button>
                               </div>
@@ -2100,40 +2204,40 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                           SOLID_CARD_THEMES.indigo.baseShadow
                         } hover:-translate-y-0.5 active:translate-y-1 cursor-pointer ${
                           layoutMode === 'list'
-                            ? 'p-4 flex items-center justify-between gap-4'
-                            : 'p-5 flex flex-col justify-between gap-5 min-h-[212px]'
+                            ? 'p-3.5 sm:p-4 flex items-center justify-between gap-4'
+                            : 'p-3 sm:p-5 flex flex-col justify-between gap-2.5 sm:gap-5 min-h-[158px] sm:min-h-[212px]'
                         }`}
                       >
-                        <div className="pointer-events-none absolute inset-x-4 top-1 h-[2px] rounded-full bg-white/30" />
+                        <div className="pointer-events-none absolute inset-x-3 sm:inset-x-4 top-1 h-[2px] rounded-full bg-white/30" />
 
                         <div
                           className={
                             layoutMode === 'list'
-                              ? 'flex items-center gap-4'
-                              : 'space-y-4'
+                              ? 'flex items-center gap-3 sm:gap-4'
+                              : 'space-y-2.5 sm:space-y-4'
                           }
                         >
-                          <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start justify-between gap-2">
                             <Card3DIcon
                               cardId="tambah_kartu"
                               icon="add"
                               color="indigo"
-                              size={layoutMode === 'list' ? 'md' : 'lg'}
+                              size={layoutMode === 'list' ? 'md' : 'responsive'}
                             />
                             {layoutMode === 'grid' && (
                               <span
-                                className={`px-2 py-0.5 rounded-lg font-mono text-xs font-semibold text-white/90 tabular-nums ${SOLID_CARD_THEMES.indigo.badgeBg}`}
+                                className={`px-1.5 sm:px-2 py-0.5 rounded-md sm:rounded-lg font-mono text-[10px] sm:text-xs font-semibold text-white/90 tabular-nums ${SOLID_CARD_THEMES.indigo.badgeBg}`}
                               >
                                 + BARU
                               </span>
                             )}
                           </div>
                           <div>
-                            <h2 className="font-display text-lg font-bold text-white">
+                            <h2 className="font-display text-sm sm:text-lg font-bold text-white truncate">
                               Tambah Kartu Baru
                             </h2>
-                            <p className="text-xs text-white/85 leading-relaxed mt-1">
-                              Beri nama dan buat kartu penyimpanan khusus sesuai kebutuhan Anda sendiri.
+                            <p className="text-[11px] sm:text-xs text-white/85 leading-snug sm:leading-relaxed mt-0.5 sm:mt-1 line-clamp-2">
+                              Buat kartu penyimpanan khusus sesuai kebutuhan Anda.
                             </p>
                           </div>
                         </div>
@@ -2142,12 +2246,13 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                           className={
                             layoutMode === 'list'
                               ? 'shrink-0'
-                              : 'pt-3 border-t border-white/20 flex items-center justify-between'
+                              : 'pt-2 sm:pt-3 border-t border-white/20 flex items-center justify-between'
                           }
                         >
-                          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white text-slate-900 text-xs font-bold shadow-[0_2px_0_rgba(0,0,0,0.2)]">
-                            <Plus className="w-3.5 h-3.5" />
-                            Buat Kartu Kustom
+                          <span className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-xl bg-white text-slate-900 text-[11px] sm:text-xs font-bold shadow-[0_2px_0_rgba(0,0,0,0.2)]">
+                            <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                            <span className="sm:hidden">Buat Kartu</span>
+                            <span className="hidden sm:inline">Buat Kartu Kustom</span>
                           </span>
                         </div>
                       </button>
@@ -2407,25 +2512,32 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         onClose={() => setQuickEntryOpen(false)}
       />
 
-      {/* File Upload Modal */}
+      {/* File Upload Modal (backed by persistent background queue) */}
       <UploadPipelineModal
         open={uploadOpen}
         targetCardId={activeCard?.cardId || null}
         targetCardName={activeCard?.name}
-        ownerUid={userUid}
         ownerEmail={userEmail}
-        passphrase={passphrase}
         accessToken={accessToken}
         driveRemembered={driveRemembered}
-        cachedFolderId={vaultConfig?.driveFolderId || ''}
-        onFolderResolved={onFolderResolved}
-        onRequestUnlock={() => {
-          setUploadOpen(false);
-          setPassModalOpen(true);
-        }}
-        onRequestDriveAuth={onRefreshDriveAuth}
         driveError={externalError}
-        onClearDriveError={onClearExternalError}
+        queue={uploadManager.queue}
+        isProcessing={uploadManager.isProcessing}
+        isConnectingDrive={uploadManager.isConnectingDrive}
+        autoUpload={uploadManager.autoUpload}
+        onChangeAutoUpload={uploadManager.setAutoUpload}
+        globalError={uploadManager.globalError}
+        selectableItems={uploadManager.selectableItems}
+        selectedPendingItems={uploadManager.selectedPendingItems}
+        allSelectableMarked={uploadManager.allSelectableMarked}
+        summary={uploadManager.summary}
+        onAddFiles={uploadManager.addFiles}
+        onToggleSelectItem={uploadManager.toggleSelectItem}
+        onToggleSelectAll={uploadManager.toggleSelectAll}
+        onRemoveSelected={uploadManager.removeSelected}
+        onClearFinished={uploadManager.clearFinished}
+        onConnectDriveNow={uploadManager.connectDriveNow}
+        onStartUpload={uploadManager.startUpload}
         onClose={() => setUploadOpen(false)}
       />
 

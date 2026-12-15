@@ -72,6 +72,13 @@ const SHA256_K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
+export interface Sha256Snapshot {
+  h: [number, number, number, number, number, number, number, number];
+  blockBase64: string;
+  blockLen: number;
+  totalBytes: number;
+}
+
 export class Sha256Stream {
   private h0 = 0x6a09e667;
   private h1 = 0xbb67ae85;
@@ -85,6 +92,25 @@ export class Sha256Stream {
   private blockLen = 0;
   private totalBytes = 0;
   private w = new Uint32Array(64);
+
+  getSnapshot(): Sha256Snapshot {
+    return {
+      h: [this.h0, this.h1, this.h2, this.h3, this.h4, this.h5, this.h6, this.h7],
+      blockBase64: bytesToBase64(this.block.subarray(0, this.blockLen)),
+      blockLen: this.blockLen,
+      totalBytes: this.totalBytes,
+    };
+  }
+
+  static fromSnapshot(snap: Sha256Snapshot): Sha256Stream {
+    const s = new Sha256Stream();
+    [s.h0, s.h1, s.h2, s.h3, s.h4, s.h5, s.h6, s.h7] = snap.h;
+    const raw = base64ToBytes(snap.blockBase64);
+    s.block.set(raw.subarray(0, 64), 0);
+    s.blockLen = snap.blockLen;
+    s.totalBytes = snap.totalBytes;
+    return s;
+  }
 
   private compressBlock(buf: Uint8Array, offset: number): void {
     const w = this.w;
@@ -345,11 +371,14 @@ export async function encryptVaultContainer(
  */
 export async function createVlt2StreamingEncryptor(
   fileSize: number,
-  passphrase: string
+  passphrase: string,
+  restored?: { saltBase64: string; baseIvBase64: string }
 ): Promise<{
   chunkCount: number;
   totalEncryptedSize: number;
   headerBytes: Uint8Array;
+  saltBase64: string;
+  baseIvBase64: string;
   encryptChunk: (chunkIndex: number, plainChunk: Uint8Array) => Promise<Uint8Array>;
 }> {
   const chunkCount = Math.max(1, Math.ceil(fileSize / VLT2_CHUNK_SIZE));
@@ -358,8 +387,13 @@ export async function createVlt2StreamingEncryptor(
 
   const salt = new Uint8Array(SALT_LENGTH);
   const baseIv = new Uint8Array(IV_LENGTH);
-  crypto.getRandomValues(salt);
-  crypto.getRandomValues(baseIv);
+  if (restored) {
+    salt.set(base64ToBytes(restored.saltBase64).subarray(0, SALT_LENGTH));
+    baseIv.set(base64ToBytes(restored.baseIvBase64).subarray(0, IV_LENGTH));
+  } else {
+    crypto.getRandomValues(salt);
+    crypto.getRandomValues(baseIv);
+  }
 
   const key = await deriveAesKey(passphrase, salt);
 
@@ -391,6 +425,8 @@ export async function createVlt2StreamingEncryptor(
     chunkCount,
     totalEncryptedSize,
     headerBytes,
+    saltBase64: bytesToBase64(salt),
+    baseIvBase64: bytesToBase64(baseIv),
     encryptChunk,
   };
 }

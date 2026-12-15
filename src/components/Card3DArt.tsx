@@ -164,7 +164,7 @@ interface Card3DIconProps {
   cardId: string;
   icon: VaultMenuCardDef['icon'] | 'add';
   color: CardColorKey | 'indigo';
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'sm' | 'md' | 'lg' | 'responsive';
 }
 
 export const Card3DIcon: React.FC<Card3DIconProps> = ({
@@ -181,7 +181,9 @@ export const Card3DIcon: React.FC<Card3DIconProps> = ({
     size === 'sm'
       ? 'w-11 h-11 rounded-xl'
       : size === 'md'
-      ? 'w-14 h-14 rounded-2xl'
+      ? 'w-12 h-12 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl'
+      : size === 'responsive'
+      ? 'w-11 h-11 sm:w-20 sm:h-20 rounded-xl sm:rounded-2xl'
       : 'w-20 h-20 rounded-2xl';
 
   if (art && !failed) {
@@ -207,7 +209,15 @@ export const Card3DIcon: React.FC<Card3DIconProps> = ({
       <div className="absolute inset-x-1.5 top-1 h-2 rounded-full bg-white/20 pointer-events-none" />
       <FallbackGlyph
         icon={icon}
-        className={size === 'sm' ? 'w-5 h-5' : size === 'md' ? 'w-7 h-7' : 'w-9 h-9'}
+        className={
+          size === 'sm'
+            ? 'w-5 h-5'
+            : size === 'md'
+            ? 'w-6 h-6 sm:w-7 sm:h-7'
+            : size === 'responsive'
+            ? 'w-5 h-5 sm:w-9 sm:h-9'
+            : 'w-9 h-9'
+        }
       />
     </div>
   );

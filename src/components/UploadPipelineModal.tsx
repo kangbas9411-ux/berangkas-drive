@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -13,56 +13,42 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react';
-import {
-  compressLossless,
-  computeSha256Hex,
-  encryptVaultContainer,
-  yieldToUi,
-} from '../lib/cryptoVault';
-import {
-  DriveAuthExpiredError,
-  ensureVaultFolder,
-  uploadEncryptedBlobToDrive,
-  uploadStreamingVlt2ToDrive,
-} from '../lib/driveClient';
-import { createVaultFileRecord } from '../lib/vaultFirestore';
-import {
-  cacheEncryptedContainer,
-  enqueueOfflineUpload,
-} from '../lib/offlineVaultStore';
-import { calcSavingsPercent, formatBytes, inferCategory } from '../lib/formatters';
-import { generateSafeId, inferCardIdFromFile, VAULT_LIMITS } from '../types/vault';
-
-const LARGE_STREAMING_THRESHOLD_BYTES = 16 * 1024 * 1024; // > 16 MiB uses chunked streaming VLT2
-const MAX_OFFLINE_QUEUE_BYTES = 20 * 1024 * 1024; // > 20 MiB requires online upload to avoid mobile OOM
-
-interface QueuedFileItem {
-  localId: string;
-  file: File;
-  selected: boolean;
-  stage: 'antre' | 'kompresi' | 'enkripsi' | 'unggah' | 'selesai' | 'offline_queued' | 'gagal';
-  progress: number;
-  compressedSize?: number;
-  encryptedSize?: number;
-  compressionAlgo?: 'gzip' | 'none';
-  error?: string;
-}
+import { UploadTaskItem } from '../hooks/usePersistentUploadManager';
+import { calcSavingsPercent, formatBytes } from '../lib/formatters';
 
 interface UploadPipelineModalProps {
   open: boolean;
   targetCardId: string | null;
   targetCardName?: string;
-  ownerUid: string;
   ownerEmail: string;
-  passphrase: string | null;
   accessToken: string | null;
   driveRemembered?: boolean;
-  cachedFolderId: string;
-  onFolderResolved: (folderId: string) => void;
-  onRequestUnlock: () => void;
-  onRequestDriveAuth: () => Promise<string | null>;
   driveError?: string | null;
-  onClearDriveError?: () => void;
+  queue: UploadTaskItem[];
+  isProcessing: boolean;
+  isConnectingDrive: boolean;
+  autoUpload: boolean;
+  onChangeAutoUpload: (next: boolean) => void;
+  globalError: string | null;
+  selectableItems: UploadTaskItem[];
+  selectedPendingItems: UploadTaskItem[];
+  allSelectableMarked: boolean;
+  summary: {
+    total: number;
+    doneCount: number;
+    pendingCount: number;
+    markedCount: number;
+    activeCount: number;
+    avgProgress: number;
+    hasResumableCheckpoint: boolean;
+  };
+  onAddFiles: (files: FileList | null, targetCardId: string | null) => void;
+  onToggleSelectItem: (localId: string) => void;
+  onToggleSelectAll: () => void;
+  onRemoveSelected: () => void;
+  onClearFinished: () => void;
+  onConnectDriveNow: () => Promise<void>;
+  onStartUpload: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -70,482 +56,45 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
   open,
   targetCardId,
   targetCardName,
-  ownerUid,
   ownerEmail,
-  passphrase,
   accessToken,
   driveRemembered = false,
-  cachedFolderId,
-  onFolderResolved,
-  onRequestUnlock,
-  onRequestDriveAuth,
   driveError,
-  onClearDriveError,
+  queue,
+  isProcessing,
+  isConnectingDrive,
+  autoUpload,
+  onChangeAutoUpload,
+  globalError,
+  selectableItems,
+  selectedPendingItems,
+  allSelectableMarked,
+  summary,
+  onAddFiles,
+  onToggleSelectItem,
+  onToggleSelectAll,
+  onRemoveSelected,
+  onClearFinished,
+  onConnectDriveNow,
+  onStartUpload,
   onClose,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
-  const isProcessingRef = useRef(false);
-  const [queue, setQueue] = useState<QueuedFileItem[]>([]);
   const [isDragging, setIsDragging] = useState(false);
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [isConnectingDrive, setIsConnectingDrive] = useState(false);
-  const [autoUpload, setAutoUpload] = useState(true);
-  const [globalError, setGlobalError] = useState<string | null>(null);
-
-  const updateItem = useCallback((localId: string, patch: Partial<QueuedFileItem>) => {
-    setQueue((prev) =>
-      prev.map((item) => {
-        if (item.localId !== localId) return item;
-        const keys = Object.keys(patch) as Array<keyof QueuedFileItem>;
-        if (keys.length === 1 && keys[0] === 'progress' && item.progress === patch.progress) {
-          return item;
-        }
-        return { ...item, ...patch };
-      })
-    );
-  }, []);
-
-  const executeUploadBatch = useCallback(
-    async (itemsToProcess: QueuedFileItem[], initialToken: string | null) => {
-      if (!passphrase || itemsToProcess.length === 0) return;
-      const online = typeof navigator === 'undefined' ? true : navigator.onLine;
-      let token = initialToken;
-      let wakeLockSentinel: { release: () => Promise<void> } | null = null;
-      try {
-        const navWithWakeLock = navigator as Navigator & {
-          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
-        };
-        if (navWithWakeLock.wakeLock) {
-          wakeLockSentinel = await navWithWakeLock.wakeLock.request('screen');
-        }
-      } catch {
-        // Wake Lock is optional and not supported on all browsers
-      }
-
-      try {
-      let folderId = cachedFolderId || '';
-      if (online && token) {
-        try {
-          folderId = await ensureVaultFolder(token, cachedFolderId || undefined);
-        } catch (err) {
-          if (err instanceof DriveAuthExpiredError) {
-            const refreshed = await onRequestDriveAuth();
-            if (!refreshed) {
-              const msg =
-                'Sesi izin Google Drive berakhir dan gagal disegarkan. Klik Unggah untuk menghubungkan ulang.';
-              itemsToProcess.forEach((it) =>
-                updateItem(it.localId, { stage: 'gagal', error: msg })
-              );
-              throw new Error(msg);
-            }
-            token = refreshed;
-            folderId = await ensureVaultFolder(token, cachedFolderId || undefined);
-          } else {
-            const msg =
-              err instanceof Error ? err.message : 'Gagal mengakses folder BrankasDrive di Google Drive.';
-            itemsToProcess.forEach((it) =>
-              updateItem(it.localId, { stage: 'gagal', error: msg })
-            );
-            throw err;
-          }
-        }
-
-        if (folderId && folderId !== cachedFolderId) {
-          onFolderResolved(folderId);
-        }
-      }
-
-      const processSingleItem = async (item: QueuedFileItem) => {
-        try {
-          const safeOriginalName = (item.file.name || 'file-tanpa-nama').slice(
-            0,
-            VAULT_LIMITS.maxFileNameLength
-          );
-          const safeMimeType = (item.file.type || 'application/octet-stream').slice(
-            0,
-            VAULT_LIMITS.maxMimeTypeLength
-          );
-          const resolvedCardId = targetCardId || inferCardIdFromFile(safeOriginalName, safeMimeType);
-          const fileId = generateSafeId('vlt');
-          const driveFileName = `${fileId}.vlt`;
-
-          // Large file path (> 16 MiB): stream chunked VLT2 encryption + Drive Resumable Upload
-          // so mobile browsers only use ~10 MiB RAM regardless of video/file size.
-          if (item.file.size > LARGE_STREAMING_THRESHOLD_BYTES) {
-            if (!online || !token) {
-              throw new Error(
-                'File di atas 16 MB memerlukan koneksi internet & sesi Google Drive aktif agar tidak memenuhi memori perangkat.'
-              );
-            }
-
-            updateItem(item.localId, {
-              stage: 'enkripsi',
-              progress: 5,
-              compressedSize: item.file.size,
-              compressionAlgo: 'none',
-              error: undefined,
-            });
-            await yieldToUi();
-
-            const runStreaming = async (activeToken: string) =>
-              uploadStreamingVlt2ToDrive({
-                accessToken: activeToken,
-                folderId,
-                driveFileName,
-                file: item.file,
-                passphrase,
-                onStage: (stage, encryptedSize) => {
-                  updateItem(item.localId, { stage, encryptedSize });
-                },
-                onProgress: (pct) => {
-                  updateItem(item.localId, { progress: pct });
-                },
-              });
-
-            let streamed;
-            try {
-              streamed = await runStreaming(token);
-            } catch (err) {
-              if (err instanceof DriveAuthExpiredError) {
-                const refreshed = await onRequestDriveAuth();
-                if (!refreshed) throw err;
-                token = refreshed;
-                folderId = await ensureVaultFolder(token, folderId || cachedFolderId || undefined);
-                streamed = await runStreaming(token);
-              } else {
-                throw err;
-              }
-            }
-
-            await createVaultFileRecord({
-              fileId,
-              ownerUid,
-              ownerEmail,
-              cardId: resolvedCardId,
-              entryKind: 'file',
-              driveFileId: streamed.id,
-              driveFileName: streamed.name || driveFileName,
-              driveFolderId: folderId,
-              originalName: safeOriginalName,
-              mimeType: safeMimeType,
-              category: inferCategory(safeOriginalName, safeMimeType),
-              originalSize: item.file.size,
-              compressedSize: item.file.size,
-              encryptedSize: streamed.encryptedSize,
-              compressionAlgo: 'none',
-              encryptionAlgo: 'AES-256-GCM',
-              sha256: streamed.sha256,
-            });
-
-            updateItem(item.localId, {
-              stage: 'selesai',
-              progress: 100,
-              encryptedSize: streamed.encryptedSize,
-              selected: false,
-            });
-            return;
-          }
-
-          // Standard file path (<= 16 MiB): lossless compression + VLT1 AES-256-GCM
-          updateItem(item.localId, { stage: 'kompresi', progress: 15, error: undefined });
-          await yieldToUi();
-
-          let buffer: ArrayBuffer | null = await item.file.arrayBuffer();
-          let originalBytes: Uint8Array | null = new Uint8Array(buffer);
-          const originalSize = originalBytes.byteLength;
-          const sha256 = await computeSha256Hex(originalBytes);
-          const { payload: compressedPayload, algo } = compressLossless(originalBytes, {
-            fileName: safeOriginalName,
-            mimeType: safeMimeType,
-          });
-          const compressedSize = compressedPayload.byteLength;
-
-          updateItem(item.localId, {
-            stage: 'enkripsi',
-            progress: 40,
-            compressedSize,
-            compressionAlgo: algo,
-          });
-          await yieldToUi();
-
-          const encryptedContainer = await encryptVaultContainer(compressedPayload, algo, passphrase);
-          // Release raw input buffers ASAP so mobile GC can reclaim memory before network upload
-          buffer = null;
-          originalBytes = null;
-
-          // Cache smaller encrypted containers locally for offline viewing/decryption
-          if (encryptedContainer.byteLength <= MAX_OFFLINE_QUEUE_BYTES) {
-            await cacheEncryptedContainer(fileId, encryptedContainer);
-          }
-
-          if (!online || !token) {
-            if (encryptedContainer.byteLength > MAX_OFFLINE_QUEUE_BYTES) {
-              throw new Error(
-                'Ukuran file melebihi batas antrean offline (20 MB). Hubungkan internet untuk mengunggah langsung.'
-              );
-            }
-
-            await enqueueOfflineUpload({
-              fileId,
-              ownerUid,
-              ownerEmail,
-              cardId: resolvedCardId,
-              entryKind: 'file',
-              driveFileName,
-              originalName: safeOriginalName,
-              mimeType: safeMimeType,
-              category: inferCategory(safeOriginalName, safeMimeType),
-              originalSize,
-              compressedSize,
-              encryptedSize: encryptedContainer.byteLength,
-              compressionAlgo: algo,
-              encryptionAlgo: 'AES-256-GCM',
-              sha256,
-              encryptedBytes: encryptedContainer,
-              createdAtMs: Date.now(),
-            });
-
-            updateItem(item.localId, {
-              stage: 'offline_queued',
-              progress: 100,
-              encryptedSize: encryptedContainer.byteLength,
-              selected: false,
-            });
-            return;
-          }
-
-          updateItem(item.localId, {
-            stage: 'unggah',
-            progress: 55,
-            encryptedSize: encryptedContainer.byteLength,
-          });
-
-          let uploaded;
-          try {
-            uploaded = await uploadEncryptedBlobToDrive(
-              token,
-              folderId,
-              driveFileName,
-              encryptedContainer,
-              (pct) => {
-                updateItem(item.localId, { progress: 55 + Math.round(pct * 0.4) });
-              }
-            );
-          } catch (err) {
-            if (err instanceof DriveAuthExpiredError) {
-              const refreshed = await onRequestDriveAuth();
-              if (!refreshed) throw err;
-              token = refreshed;
-              uploaded = await uploadEncryptedBlobToDrive(
-                token,
-                folderId,
-                driveFileName,
-                encryptedContainer,
-                (pct) => {
-                  updateItem(item.localId, { progress: 55 + Math.round(pct * 0.4) });
-                }
-              );
-            } else {
-              throw err;
-            }
-          }
-
-          await createVaultFileRecord({
-            fileId,
-            ownerUid,
-            ownerEmail,
-            cardId: resolvedCardId,
-            entryKind: 'file',
-            driveFileId: uploaded.id,
-            driveFileName: uploaded.name || driveFileName,
-            driveFolderId: folderId,
-            originalName: safeOriginalName,
-            mimeType: safeMimeType,
-            category: inferCategory(safeOriginalName, safeMimeType),
-            originalSize,
-            compressedSize,
-            encryptedSize: encryptedContainer.byteLength,
-            compressionAlgo: algo,
-            encryptionAlgo: 'AES-256-GCM',
-            sha256,
-          });
-
-          updateItem(item.localId, { stage: 'selesai', progress: 100, selected: false });
-        } catch (fileErr) {
-          updateItem(item.localId, {
-            stage: 'gagal',
-            error:
-              fileErr instanceof Error ? fileErr.message : 'Gagal memproses atau mengunggah file.',
-          });
-        }
-      };
-
-      // Streamed VLT2 files (>16 MiB) only hold ~10 MiB RAM each, so 2 concurrent workers stay fast & safe on mobile.
-      // Only medium in-memory VLT1 files (5-16 MiB) serialize at 1 worker to keep peak RAM low.
-      const hasMediumInMemoryFile = itemsToProcess.some(
-        (it) => it.file.size > 5 * 1024 * 1024 && it.file.size <= LARGE_STREAMING_THRESHOLD_BYTES
-      );
-      const concurrency = hasMediumInMemoryFile ? 1 : 2;
-
-      let cursor = 0;
-      const workers = Array.from({ length: Math.min(concurrency, itemsToProcess.length) }, async () => {
-        while (cursor < itemsToProcess.length) {
-          const nextIdx = cursor++;
-          const target = itemsToProcess[nextIdx];
-          if (target) {
-            await processSingleItem(target);
-            await yieldToUi();
-          }
-        }
-      });
-      await Promise.all(workers);
-      } finally {
-        if (wakeLockSentinel) {
-          void wakeLockSentinel.release().catch(() => {
-            // ignore
-          });
-        }
-      }
-    },
-    [
-      cachedFolderId,
-      onFolderResolved,
-      onRequestDriveAuth,
-      ownerEmail,
-      ownerUid,
-      passphrase,
-      targetCardId,
-      updateItem,
-    ]
-  );
-
-  // Automatic upload mode when user explicitly checks "Otomatis"
-  // Notice isProcessing is intentionally NOT in dependencies to prevent infinite retry loops on error.
-  useEffect(() => {
-    if (!open || !autoUpload || !passphrase || !accessToken || isProcessingRef.current) return;
-    const readyItems = queue.filter((q) => q.stage === 'antre' && q.selected);
-    if (readyItems.length === 0) return;
-
-    isProcessingRef.current = true;
-    setIsProcessing(true);
-    setGlobalError(null);
-
-    void executeUploadBatch(readyItems, accessToken)
-      .catch((err) => {
-        setGlobalError(err instanceof Error ? err.message : 'Gagal mengunggah otomatis ke Drive.');
-      })
-      .finally(() => {
-        isProcessingRef.current = false;
-        setIsProcessing(false);
-      });
-  }, [open, autoUpload, passphrase, accessToken, queue, executeUploadBatch]);
 
   if (!open) return null;
 
-  const addFiles = (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    setGlobalError(null);
-    onClearDriveError?.();
-    const nextItems: QueuedFileItem[] = Array.from(files).map((file) => ({
-      localId: generateSafeId('q'),
-      file,
-      selected: true,
-      stage: 'antre',
-      progress: 0,
-    }));
-    setQueue((prev) => [...prev, ...nextItems]);
-  };
-
-  const toggleSelectItem = (localId: string) => {
-    if (isProcessing) return;
-    setQueue((prev) =>
-      prev.map((item) =>
-        item.localId === localId && (item.stage === 'antre' || item.stage === 'gagal')
-          ? { ...item, selected: !item.selected }
-          : item
-      )
-    );
-  };
-
-  const selectableItems = queue.filter((q) => q.stage === 'antre' || q.stage === 'gagal');
-  const selectedPendingItems = selectableItems.filter((q) => q.selected);
-  const allSelectableMarked =
-    selectableItems.length > 0 && selectedPendingItems.length === selectableItems.length;
-
-  const handleToggleSelectAll = () => {
-    if (isProcessing || selectableItems.length === 0) return;
-    const nextValue = !allSelectableMarked;
-    setQueue((prev) =>
-      prev.map((item) =>
-        item.stage === 'antre' || item.stage === 'gagal'
-          ? { ...item, selected: nextValue }
-          : item
-      )
-    );
-  };
-
-  const handleRemoveSelected = () => {
-    if (isProcessing) return;
-    setQueue((prev) =>
-      prev.filter((item) => !(item.selected && (item.stage === 'antre' || item.stage === 'gagal')))
-    );
-  };
-
-  const handleConnectDriveNow = async () => {
-    setGlobalError(null);
-    onClearDriveError?.();
-    setIsConnectingDrive(true);
-    try {
-      const token = await onRequestDriveAuth();
-      if (!token) {
-        setGlobalError('Izin akses Google Drive diperlukan untuk menyimpan file ke Drive.');
-      }
-    } finally {
-      setIsConnectingDrive(false);
-    }
-  };
-
-  const handleStartUpload = async () => {
-    if (isProcessingRef.current) return;
-    setGlobalError(null);
-    onClearDriveError?.();
-
-    if (!passphrase) {
-      onRequestUnlock();
-      return;
-    }
-
-    const targets = selectedPendingItems.length > 0 ? selectedPendingItems : selectableItems;
-    if (targets.length === 0) return;
-
-    isProcessingRef.current = true;
-    setIsProcessing(true);
-
-    try {
-      const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
-      let token = accessToken;
-      if (isOnline && !token) {
-        token = await onRequestDriveAuth();
-        if (!token) {
-          setGlobalError('Izin akses Google Drive diperlukan untuk menyimpan file ke Drive.');
-          return;
-        }
-      }
-
-      await executeUploadBatch(targets, token);
-    } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : 'Gagal memulai proses unggahan.');
-    } finally {
-      isProcessingRef.current = false;
-      setIsProcessing(false);
-    }
-  };
-
-  const pendingCount = selectableItems.length;
-  const markedCount = selectedPendingItems.length;
-  const doneCount = queue.filter((q) => q.stage === 'selesai' || q.stage === 'offline_queued').length;
+  const { pendingCount, markedCount, doneCount } = summary;
   const displayedError = (!accessToken ? driveError : null) || globalError;
+
+  const handleCloseModal = () => {
+    // Only clear completed items if user is completely done; never abort running or pending tasks!
+    if (!isProcessing && doneCount > 0 && pendingCount === 0) {
+      onClearFinished();
+    }
+    onClose();
+  };
 
   return (
     <div
@@ -564,21 +113,16 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
               Unggah ke Drive {targetCardName ? `· ${targetCardName}` : ''}
             </h2>
             <p className="text-xs text-emerald-900/80 mt-0.5">
-              Tandai banyak file atau folder sekaligus, lalu unggah dalam satu proses.
+              {isProcessing
+                ? 'Unggahan tetap berjalan di latar meski panel ini ditutup atau aplikasi beralih.'
+                : 'Antrean dan progres unggahan tersimpan aman meski aplikasi ditutup.'}
             </p>
           </div>
           <button
             type="button"
-            onClick={() => {
-              if (!isProcessing) {
-                setQueue([]);
-                setGlobalError(null);
-                onClose();
-              }
-            }}
-            disabled={isProcessing}
-            aria-label="Tutup panel unggah"
-            className="p-1.5 rounded-lg text-slate-700 hover:text-slate-900 hover:bg-white/60 cursor-pointer disabled:opacity-40 shrink-0"
+            onClick={handleCloseModal}
+            aria-label="Sembunyikan panel unggah"
+            className="p-1.5 rounded-lg text-slate-700 hover:text-slate-900 hover:bg-white/60 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -597,9 +141,9 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                   <p className="text-[11px] text-slate-700 leading-snug">
                     {accessToken
                       ? autoUpload
-                        ? 'File yang dipilih langsung otomatis diproses, dienkripsi & diunggah ke Google Drive akun Anda.'
+                        ? 'File yang dipilih otomatis diproses, dienkripsi & diunggah ke Google Drive.'
                         : 'Tandai file yang ingin diunggah lalu klik Unggah Sekaligus.'
-                      : 'Akun Drive diingat. Sesi browser baru perlu 1x klik konfirmasi saat tombol Unggah ditekan.'}
+                      : 'Akun Drive diingat. Sesi baru perlu 1x klik tombol Unggah untuk melanjutkan.'}
                   </p>
                 </div>
               </div>
@@ -607,7 +151,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                 <input
                   type="checkbox"
                   checked={autoUpload}
-                  onChange={(e) => setAutoUpload(e.target.checked)}
+                  onChange={(e) => onChangeAutoUpload(e.target.checked)}
                   className="rounded accent-emerald-600 cursor-pointer"
                 />
                 <span>Otomatis</span>
@@ -622,13 +166,13 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                     Hubungkan Drive ({ownerEmail})
                   </p>
                   <p className="text-[11px] text-slate-700 leading-snug">
-                    Klik Hubungkan Drive sekali saja agar akun ini diingat dan file langsung masuk ke folder BrankasDrive Vault.
+                    Klik Hubungkan Drive sekali saja agar akun ini diingat dan file masuk ke BrankasDrive Vault.
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => void handleConnectDriveNow()}
+                onClick={() => void onConnectDriveNow()}
                 disabled={isConnectingDrive || isProcessing}
                 className="px-3 py-1.5 text-xs font-bold rounded-xl vault-btn-save cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
               >
@@ -646,7 +190,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
             onDrop={(e) => {
               e.preventDefault();
               setIsDragging(false);
-              addFiles(e.dataTransfer.files);
+              onAddFiles(e.dataTransfer.files, targetCardId);
             }}
             className={`border-2 border-dashed rounded-xl p-5 text-center transition-colors ${
               isDragging
@@ -660,7 +204,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
               multiple
               className="hidden"
               onChange={(e) => {
-                addFiles(e.target.files);
+                onAddFiles(e.target.files, targetCardId);
                 e.target.value = '';
               }}
             />
@@ -671,7 +215,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
               {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
               className="hidden"
               onChange={(e) => {
-                addFiles(e.target.files);
+                onAddFiles(e.target.files, targetCardId);
                 e.target.value = '';
               }}
             />
@@ -682,14 +226,13 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
               Seret banyak file ke sini atau pilih dari perangkat
             </p>
             <p className="text-xs text-slate-600 mb-3.5">
-              Bisa tambah beberapa kali lalu tandai file mana saja yang ingin diunggah sekaligus
+              Bisa tambah beberapa kali (termasuk puluhan video) lalu pantau sambil buka kartu lain
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                disabled={isProcessing}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl vault-btn-secondary transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-semibold rounded-xl vault-btn-secondary transition-colors cursor-pointer"
               >
                 <FileUp className="w-3.5 h-3.5" />
                 <span>Pilih Banyak File</span>
@@ -697,8 +240,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
               <button
                 type="button"
                 onClick={() => folderInputRef.current?.click()}
-                disabled={isProcessing}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl vault-btn-secondary transition-colors cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl vault-btn-secondary transition-colors cursor-pointer"
               >
                 <FolderPlus className="w-3.5 h-3.5" />
                 <span>Pilih Folder</span>
@@ -716,35 +258,52 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
           {queue.length > 0 && (
             <div className="space-y-2">
               {/* Batch Marking Toolbar */}
-              {selectableItems.length > 0 && (
+              {(selectableItems.length > 0 || (doneCount > 0 && !isProcessing)) && (
                 <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/85 border border-emerald-500/35 text-xs">
-                  <button
-                    type="button"
-                    onClick={handleToggleSelectAll}
-                    disabled={isProcessing}
-                    className="inline-flex items-center gap-1.5 font-semibold text-slate-800 hover:text-emerald-800 cursor-pointer disabled:opacity-50"
-                  >
-                    {allSelectableMarked ? (
-                      <CheckSquare className="w-4 h-4 text-emerald-700" />
-                    ) : (
-                      <Square className="w-4 h-4 text-slate-500" />
-                    )}
-                    <span>
-                      {allSelectableMarked ? 'Batal Tandai Semua' : 'Tandai Semua'} ({markedCount}/{pendingCount})
-                    </span>
-                  </button>
-
-                  {markedCount > 0 && (
+                  {selectableItems.length > 0 ? (
                     <button
                       type="button"
-                      onClick={handleRemoveSelected}
+                      onClick={onToggleSelectAll}
                       disabled={isProcessing}
-                      className="inline-flex items-center gap-1 text-red-700 hover:text-red-800 font-semibold cursor-pointer disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 font-semibold text-slate-800 hover:text-emerald-800 cursor-pointer disabled:opacity-50"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Hapus Ditandai</span>
+                      {allSelectableMarked ? (
+                        <CheckSquare className="w-4 h-4 text-emerald-700" />
+                      ) : (
+                        <Square className="w-4 h-4 text-slate-500" />
+                      )}
+                      <span>
+                        {allSelectableMarked ? 'Batal Tandai Semua' : 'Tandai Semua'} ({markedCount}/
+                        {pendingCount})
+                      </span>
                     </button>
+                  ) : (
+                    <span className="font-semibold text-emerald-800">
+                      Semua file selesai ({doneCount})
+                    </span>
                   )}
+
+                  <div className="flex items-center gap-3">
+                    {doneCount > 0 && !isProcessing && (
+                      <button
+                        type="button"
+                        onClick={onClearFinished}
+                        className="text-emerald-800 hover:text-emerald-950 font-semibold cursor-pointer"
+                      >
+                        Bersihkan Selesai
+                      </button>
+                    )}
+                    {markedCount > 0 && !isProcessing && (
+                      <button
+                        type="button"
+                        onClick={onRemoveSelected}
+                        className="inline-flex items-center gap-1 text-red-700 hover:text-red-800 font-semibold cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Hapus Ditandai</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -752,7 +311,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                 {queue.map((item) => {
                   const savings =
                     item.encryptedSize !== undefined
-                      ? calcSavingsPercent(item.file.size, item.encryptedSize)
+                      ? calcSavingsPercent(item.fileSize, item.encryptedSize)
                       : null;
                   const canToggle = !isProcessing && (item.stage === 'antre' || item.stage === 'gagal');
 
@@ -760,12 +319,10 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                     <div
                       key={item.localId}
                       onClick={() => {
-                        if (canToggle) toggleSelectItem(item.localId);
+                        if (canToggle) onToggleSelectItem(item.localId);
                       }}
                       className={`p-3.5 transition-colors ${
-                        item.selected && canToggle
-                          ? 'bg-emerald-50/95'
-                          : 'bg-white/90'
+                        item.selected && canToggle ? 'bg-emerald-50/95' : 'bg-white/90'
                       } ${canToggle ? 'cursor-pointer hover:bg-emerald-50/70' : ''}`}
                     >
                       <div className="flex items-center justify-between gap-3 mb-2">
@@ -781,10 +338,10 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                           )}
                           <div className="min-w-0">
                             <p className="text-xs sm:text-sm font-medium text-slate-900 truncate">
-                              {item.file.name}
+                              {item.fileName}
                             </p>
                             <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-slate-600 font-mono tabular-nums mt-0.5">
-                              <span>Asli: {formatBytes(item.file.size)}</span>
+                              <span>Asli: {formatBytes(item.fileSize)}</span>
                               {item.encryptedSize !== undefined && (
                                 <>
                                   <span aria-hidden="true">·</span>
@@ -799,14 +356,30 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                                   </span>
                                 </>
                               )}
+                              {item.resumeCheckpoint && item.stage === 'antre' && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-amber-700 font-semibold">
+                                    Terjeda {item.progress}%
+                                  </span>
+                                </>
+                              )}
                             </div>
                           </div>
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0 text-xs font-medium">
                           {item.stage === 'antre' && (
-                            <span className={item.selected ? 'text-emerald-800 font-semibold' : 'text-slate-500'}>
-                              {item.selected ? 'Ditandai' : 'Tidak ditandai'}
+                            <span
+                              className={
+                                item.selected ? 'text-emerald-800 font-semibold' : 'text-slate-500'
+                              }
+                            >
+                              {item.resumeCheckpoint
+                                ? `Siap Lanjut (${item.progress}%)`
+                                : item.selected
+                                ? 'Ditandai'
+                                : 'Tidak ditandai'}
                             </span>
                           )}
                           {item.stage === 'kompresi' && (
@@ -848,13 +421,13 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                         </div>
                       </div>
 
-                      {item.stage !== 'antre' && (
+                      {(item.stage !== 'antre' || item.progress > 0) && (
                         <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
                           <div
                             className={`h-full transition-all duration-200 ${
                               item.stage === 'gagal'
                                 ? 'bg-red-500'
-                                : item.stage === 'offline_queued'
+                                : item.stage === 'offline_queued' || item.stage === 'antre'
                                 ? 'bg-amber-500'
                                 : item.stage === 'selesai'
                                 ? 'bg-emerald-600'
@@ -865,9 +438,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                         </div>
                       )}
 
-                      {item.error && (
-                        <p className="text-xs text-red-700 mt-2">{item.error}</p>
-                      )}
+                      {item.error && <p className="text-xs text-red-700 mt-2">{item.error}</p>}
                     </div>
                   );
                 })}
@@ -884,22 +455,19 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={() => {
-                if (!isProcessing) {
-                  setQueue([]);
-                  setGlobalError(null);
-                  onClose();
-                }
-              }}
-              disabled={isProcessing}
-              className="px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl vault-btn-secondary cursor-pointer disabled:opacity-50"
+              onClick={handleCloseModal}
+              className="px-3.5 py-2 text-xs sm:text-sm font-semibold rounded-xl vault-btn-secondary cursor-pointer"
             >
-              {doneCount > 0 && pendingCount === 0 ? 'Selesai' : 'Tutup'}
+              {isProcessing
+                ? 'Sembunyikan'
+                : doneCount > 0 && pendingCount === 0
+                ? 'Selesai'
+                : 'Tutup'}
             </button>
             {pendingCount > 0 && (
               <button
                 type="button"
-                onClick={() => void handleStartUpload()}
+                onClick={() => void onStartUpload()}
                 disabled={isProcessing}
                 className="px-4 py-2 text-xs sm:text-sm font-bold rounded-xl vault-btn-save transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
@@ -909,6 +477,8 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                   ? `Hubungkan & Unggah (${markedCount > 0 ? markedCount : pendingCount})`
                   : !accessToken
                   ? `Aktifkan & Unggah (${markedCount > 0 ? markedCount : pendingCount})`
+                  : summary.hasResumableCheckpoint
+                  ? `Lanjutkan Unggah (${markedCount > 0 ? markedCount : pendingCount})`
                   : `Unggah Sekaligus (${markedCount > 0 ? markedCount : pendingCount})`}
               </button>
             )}

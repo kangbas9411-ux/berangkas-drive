@@ -44,13 +44,13 @@
 .vault-topbar-glass {
   background: linear-gradient(
     90deg,
-    rgba(5, 150, 105, 0.82) 0%,
-    rgba(14, 116, 144, 0.84) 50%,
-    rgba(29, 78, 216, 0.84) 100%
+    rgba(5, 150, 105, 0.95) 0%,
+    rgba(14, 116, 144, 0.95) 50%,
+    rgba(29, 78, 216, 0.95) 100%
   );
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.28);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.25);
   padding-top: env(safe-area-inset-top, 0px);
   color: #ffffff;
   forced-color-adjust: none;

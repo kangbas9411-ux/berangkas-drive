@@ -1,10 +1,13 @@
 import {
+  base64ToBytes,
+  bytesToBase64,
   createVlt2StreamingEncryptor,
   Sha256Stream,
   toBlobPart,
   VLT2_CHUNK_SIZE,
   yieldToUi,
 } from './cryptoVault';
+import { Vlt2ResumeCheckpoint } from './offlineVaultStore';
 import { DriveStorageQuota } from '../types/vault';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -404,9 +407,35 @@ export async function uploadEncryptedBlobToDrive(
   });
 }
 
+async function verifyResumableOffset(
+  sessionUri: string,
+  totalBytes: number
+): Promise<number | null> {
+  try {
+    const res = await fetch(sessionUri, {
+      method: 'PUT',
+      headers: {
+        'Content-Range': `bytes */${totalBytes}`,
+      },
+    });
+    if (res.status === 308) {
+      const range = res.headers.get('Range');
+      if (!range) return 0;
+      const match = /bytes=0-(\d+)/.exec(range);
+      if (match) {
+        return Number(match[1]) + 1;
+      }
+      return 0;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Memory-safe streaming VLT2 encryption + Google Drive Resumable Upload for large files (> 16 MiB).
- * Only holds ~4-8 MiB in memory at any point so mobile browsers never crash with OOM.
+ * Only holds ~4-8 MiB in memory at any point and emits checkpoints so closed uploads can resume.
  */
 export async function uploadStreamingVlt2ToDrive(params: {
   accessToken: string;
@@ -414,34 +443,94 @@ export async function uploadStreamingVlt2ToDrive(params: {
   driveFileName: string;
   file: File;
   passphrase: string;
+  fileId?: string;
+  checkpoint?: Vlt2ResumeCheckpoint;
+  onCheckpoint?: (checkpoint: Vlt2ResumeCheckpoint) => void;
   onStage?: (stage: 'enkripsi' | 'unggah', encryptedSize: number) => void;
   onProgress?: (percent: number) => void;
 }): Promise<{ id: string; name: string; size: number; encryptedSize: number; sha256: string }> {
-  const { accessToken, folderId, driveFileName, file, passphrase, onStage, onProgress } = params;
-
-  const { chunkCount, totalEncryptedSize, headerBytes, encryptChunk } =
-    await createVlt2StreamingEncryptor(file.size, passphrase);
-
-  onStage?.('enkripsi', totalEncryptedSize);
-  onProgress?.(5);
-
-  const sessionUri = await initiateResumableUploadSession(
+  const {
     accessToken,
     folderId,
     driveFileName,
-    totalEncryptedSize
+    file,
+    passphrase,
+    fileId = '',
+    checkpoint,
+    onCheckpoint,
+    onStage,
+    onProgress,
+  } = params;
+
+  let canResume = false;
+  if (checkpoint && checkpoint.sessionUri && checkpoint.nextChunkIndex > 0) {
+    const remoteOffset = await verifyResumableOffset(
+      checkpoint.sessionUri,
+      checkpoint.totalEncryptedSize
+    );
+    if (remoteOffset !== null && remoteOffset === checkpoint.uploadedOffset) {
+      canResume = true;
+    }
+  }
+
+  const {
+    chunkCount,
+    totalEncryptedSize,
+    headerBytes,
+    saltBase64,
+    baseIvBase64,
+    encryptChunk,
+  } = await createVlt2StreamingEncryptor(
+    file.size,
+    passphrase,
+    canResume && checkpoint
+      ? { saltBase64: checkpoint.saltBase64, baseIvBase64: checkpoint.baseIvBase64 }
+      : undefined
   );
+
+  onStage?.('enkripsi', totalEncryptedSize);
+  onProgress?.(
+    canResume && checkpoint
+      ? Math.min(95, 5 + Math.round((checkpoint.uploadedOffset / totalEncryptedSize) * 90))
+      : 5
+  );
+
+  const sessionUri =
+    canResume && checkpoint
+      ? checkpoint.sessionUri
+      : await initiateResumableUploadSession(
+          accessToken,
+          folderId,
+          driveFileName,
+          totalEncryptedSize
+        );
 
   onStage?.('unggah', totalEncryptedSize);
 
-  const sha256 = new Sha256Stream();
+  const sha256 =
+    canResume && checkpoint
+      ? Sha256Stream.fromSnapshot(checkpoint.sha256Snapshot)
+      : new Sha256Stream();
   const pendingParts: Uint8Array[] = [];
   let pendingBytes = 0;
-  let uploadedOffset = 0;
+  let uploadedOffset = canResume && checkpoint ? checkpoint.uploadedOffset : 0;
+  const startChunkIndex = canResume && checkpoint ? checkpoint.nextChunkIndex : 0;
 
   const pushPart = (part: Uint8Array) => {
+    if (part.byteLength === 0) return;
     pendingParts.push(part);
     pendingBytes += part.byteLength;
+  };
+
+  const snapshotPendingTailBase64 = (): string => {
+    if (pendingBytes === 0) return '';
+    const merged = new Uint8Array(pendingBytes);
+    let pos = 0;
+    for (const p of pendingParts) {
+      merged.set(p, pos);
+      pos += p.byteLength;
+    }
+    return bytesToBase64(merged);
   };
 
   const takeBlob = (exactCount: number): Blob => {
@@ -463,18 +552,32 @@ export async function uploadStreamingVlt2ToDrive(params: {
     return new Blob(outParts, { type: 'application/octet-stream' });
   };
 
-  pushPart(headerBytes);
+  if (canResume && checkpoint) {
+    if (checkpoint.pendingTailBase64) {
+      pushPart(base64ToBytes(checkpoint.pendingTailBase64));
+    }
+  } else {
+    pushPart(headerBytes);
+  }
 
-  for (let i = 0; i < chunkCount; i++) {
+  for (let i = startChunkIndex; i < chunkCount; i++) {
     const start = i * VLT2_CHUNK_SIZE;
     const end = Math.min(file.size, start + VLT2_CHUNK_SIZE);
-    const plainBuffer = await file.slice(start, end).arrayBuffer();
+    let plainBuffer: ArrayBuffer;
+    try {
+      plainBuffer = await file.slice(start, end).arrayBuffer();
+    } catch {
+      throw new Error(
+        'Izin baca file dari perangkat terputus. Pilih ulang file ini untuk melanjutkan unggahan.'
+      );
+    }
     const plainBytes = new Uint8Array(plainBuffer);
 
     sha256.update(plainBytes);
     const encryptedFrame = await encryptChunk(i, plainBytes);
     pushPart(encryptedFrame);
 
+    let flushedChunk = false;
     // Flush exact 4 MiB (16 * 256 KiB) aligned chunks whenever more bytes still remain after
     while (
       pendingBytes >= RESUMABLE_PUT_CHUNK_BYTES &&
@@ -499,7 +602,25 @@ export async function uploadStreamingVlt2ToDrive(params: {
       );
 
       uploadedOffset += RESUMABLE_PUT_CHUNK_BYTES;
+      flushedChunk = true;
       onProgress?.(Math.min(95, 5 + Math.round((uploadedOffset / totalEncryptedSize) * 90)));
+    }
+
+    if (flushedChunk && onCheckpoint) {
+      onCheckpoint({
+        fileId,
+        driveFileName,
+        folderId,
+        sessionUri,
+        totalEncryptedSize,
+        chunkCount,
+        saltBase64,
+        baseIvBase64,
+        uploadedOffset,
+        nextChunkIndex: i + 1,
+        pendingTailBase64: snapshotPendingTailBase64(),
+        sha256Snapshot: sha256.getSnapshot(),
+      });
     }
 
     await yieldToUi();
