@@ -41,6 +41,7 @@ import {
   createPassphraseCanary,
   decompressLossless,
   decryptVaultContainer,
+  toBlobPart,
 } from '../lib/cryptoVault';
 import {
   deleteDriveFile,

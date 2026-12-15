@@ -526,6 +526,7 @@ export async function createVaultFileRecord(
   try {
     await setDoc(doc(db, 'vaultFiles', record.fileId), {
       ...record,
+      ownerEmail: record.ownerEmail.trim().toLowerCase(),
       originalName: record.originalName.slice(0, VAULT_LIMITS.maxFileNameLength),
       mimeType: (record.mimeType || 'application/octet-stream').slice(0, VAULT_LIMITS.maxMimeTypeLength),
       driveFileId: record.driveFileId.slice(0, VAULT_LIMITS.maxDriveIdLength),

@@ -1,87 +1,290 @@
+import {
+  createVlt2StreamingEncryptor,
+  Sha256Stream,
+  toBlobPart,
+  VLT2_CHUNK_SIZE,
+  yieldToUi,
+} from './cryptoVault';
 import { DriveStorageQuota } from '../types/vault';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 const VAULT_FOLDER_NAME = 'BrankasDrive Vault';
+const MULTIPART_THRESHOLD_BYTES = 4 * 1024 * 1024; // 4 MiB (Drive API recommends resumable > 5 MB)
+const RESUMABLE_PUT_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB exact (16 * 256 KiB)
 
 export class DriveAuthExpiredError extends Error {
-  constructor(message = 'Sesi izin Google Drive berakhir. Silakan hubungkan ulang akun Google Anda.') {
+  constructor(
+    message = 'Sesi izin Google Drive berakhir. Silakan hubungkan ulang akun Google Anda.'
+  ) {
     super(message);
     this.name = 'DriveAuthExpiredError';
   }
+}
+
+const inFlightFolderPromises = new Map<string, Promise<string>>();
+
+function translateDriveHttpError(status: number, rawMessage?: string): string {
+  const msg = rawMessage || '';
+  const lower = msg.toLowerCase();
+  if (status === 403) {
+    if (lower.includes('storagequotaexceeded') || lower.includes('quota')) {
+      return 'Penyimpanan Google Drive Anda penuh. Kosongkan ruang Drive lalu coba unggah kembali.';
+    }
+    if (lower.includes('insufficient') || lower.includes('permission') || lower.includes('scope')) {
+      return 'Izin akses Google Drive belum lengkap. Klik Hubungkan Google Drive dan centang izin penyimpanan file.';
+    }
+    if (lower.includes('accessnotconfigured') || lower.includes('has not been used')) {
+      return 'Google Drive API belum aktif pada proyek Cloud aplikasi ini.';
+    }
+    if (lower.includes('ratelimit') || lower.includes('userratelimit')) {
+      return 'Terlalu banyak permintaan ke Google Drive. Tunggu beberapa detik lalu coba lagi.';
+    }
+  }
+  if (status === 404) {
+    return 'Folder atau sesi unggahan di Google Drive tidak ditemukan. Mencoba ulang sesi baru...';
+  }
+  return msg || `Google Drive HTTP ${status}`;
 }
 
 async function parseDriveError(res: Response): Promise<never> {
   if (res.status === 401) {
     throw new DriveAuthExpiredError();
   }
-  let detail = `Google Drive HTTP ${res.status}`;
+  let rawMessage = '';
   try {
     const body = await res.json();
     if (body?.error?.message) {
-      detail = body.error.message;
+      rawMessage = String(body.error.message);
     }
   } catch {
     // ignore JSON parse failure
   }
-  throw new Error(detail);
+  throw new Error(translateDriveHttpError(res.status, rawMessage));
 }
 
-export async function ensureVaultFolder(accessToken: string, existingFolderId?: string): Promise<string> {
-  if (existingFolderId) {
-    const checkRes = await fetch(
-      `${DRIVE_API_BASE}/files/${encodeURIComponent(existingFolderId)}?fields=id,trashed`,
+export async function ensureVaultFolder(
+  accessToken: string,
+  existingFolderId?: string
+): Promise<string> {
+  const cacheKey = `${accessToken.slice(-16)}:${existingFolderId || ''}`;
+  const existingPromise = inFlightFolderPromises.get(cacheKey);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const promise = (async () => {
+    if (existingFolderId) {
+      const checkRes = await fetch(
+        `${DRIVE_API_BASE}/files/${encodeURIComponent(existingFolderId)}?fields=id,trashed`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        }
+      );
+      if (checkRes.status === 401) {
+        throw new DriveAuthExpiredError();
+      }
+      if (checkRes.ok) {
+        const folderMeta = await checkRes.json();
+        if (folderMeta?.id && !folderMeta.trashed) {
+          return folderMeta.id as string;
+        }
+      }
+    }
+
+    // Search for existing BrankasDrive Vault folder created by this app
+    const query = encodeURIComponent(
+      `name = '${VAULT_FOLDER_NAME}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
+    );
+    const searchRes = await fetch(
+      `${DRIVE_API_BASE}/files?q=${query}&fields=files(id,name)&pageSize=5`,
       {
         headers: { Authorization: `Bearer ${accessToken}` },
       }
     );
-    if (checkRes.status === 401) {
-      throw new DriveAuthExpiredError();
+    if (!searchRes.ok) {
+      await parseDriveError(searchRes);
     }
-    if (checkRes.ok) {
-      const folderMeta = await checkRes.json();
-      if (folderMeta?.id && !folderMeta.trashed) {
-        return folderMeta.id;
-      }
+    const searchData = await searchRes.json();
+    if (Array.isArray(searchData.files) && searchData.files.length > 0) {
+      return searchData.files[0].id as string;
     }
-  }
 
-  // Search for existing BrankasDrive Vault folder created by this app
-  const query = encodeURIComponent(
-    `name = '${VAULT_FOLDER_NAME}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
-  );
-  const searchRes = await fetch(
-    `${DRIVE_API_BASE}/files?q=${query}&fields=files(id,name)&pageSize=5`,
-    {
-      headers: { Authorization: `Bearer ${accessToken}` },
+    // Create dedicated folder
+    const createRes = await fetch(`${DRIVE_API_BASE}/files?fields=id`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: VAULT_FOLDER_NAME,
+        mimeType: 'application/vnd.google-apps.folder',
+        description: 'Folder penyimpanan terenkripsi AES-256-GCM milik BrankasDrive',
+      }),
+    });
+    if (!createRes.ok) {
+      await parseDriveError(createRes);
     }
-  );
-  if (!searchRes.ok) {
-    await parseDriveError(searchRes);
-  }
-  const searchData = await searchRes.json();
-  if (Array.isArray(searchData.files) && searchData.files.length > 0) {
-    return searchData.files[0].id as string;
-  }
-
-  // Create dedicated folder
-  const createRes = await fetch(`${DRIVE_API_BASE}/files?fields=id`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      name: VAULT_FOLDER_NAME,
-      mimeType: 'application/vnd.google-apps.folder',
-      description: 'Folder penyimpanan terenkripsi AES-256-GCM milik BrankasDrive',
-    }),
+    const created = await createRes.json();
+    return created.id as string;
+  })().finally(() => {
+    inFlightFolderPromises.delete(cacheKey);
   });
-  if (!createRes.ok) {
-    await parseDriveError(createRes);
+
+  inFlightFolderPromises.set(cacheKey, promise);
+  return promise;
+}
+
+async function initiateResumableUploadSession(
+  accessToken: string,
+  folderId: string,
+  driveFileName: string,
+  totalBytes: number
+): Promise<string> {
+  const metadata = {
+    name: driveFileName,
+    parents: [folderId],
+    mimeType: 'application/octet-stream',
+    description: 'BrankasDrive Encrypted & Compressed Container',
+  };
+
+  const res = await fetch(
+    `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,size`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': 'application/octet-stream',
+        'X-Upload-Content-Length': String(totalBytes),
+      },
+      body: JSON.stringify(metadata),
+    }
+  );
+
+  if (!res.ok) {
+    await parseDriveError(res);
   }
-  const created = await createRes.json();
-  return created.id as string;
+
+  const sessionUri = res.headers.get('Location');
+  if (!sessionUri) {
+    throw new Error('Google Drive tidak mengembalikan URI sesi unggahan resumable.');
+  }
+  return sessionUri;
+}
+
+function sendResumableChunkOnce(
+  sessionUri: string,
+  chunkBlob: Blob,
+  start: number,
+  end: number,
+  totalBytes: number,
+  onChunkProgress?: (loadedBytes: number) => void
+): Promise<{ status: number; data?: { id: string; name: string; size: number } }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', sessionUri);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('Content-Range', `bytes ${start}-${end}/${totalBytes}`);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onChunkProgress) {
+        onChunkProgress(event.loaded);
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status === 401) {
+        reject(new DriveAuthExpiredError());
+        return;
+      }
+      if (xhr.status === 308) {
+        resolve({ status: 308 });
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const parsed = JSON.parse(xhr.responseText);
+          resolve({
+            status: xhr.status,
+            data: {
+              id: parsed.id,
+              name: parsed.name,
+              size: Number(parsed.size || totalBytes),
+            },
+          });
+        } catch {
+          reject(new Error('Respon unggahan Google Drive tidak valid.'));
+        }
+        return;
+      }
+
+      let rawMsg = '';
+      try {
+        const parsed = JSON.parse(xhr.responseText);
+        if (parsed?.error?.message) rawMsg = String(parsed.error.message);
+      } catch {
+        // ignore
+      }
+      const err = new Error(translateDriveHttpError(xhr.status, rawMsg)) as Error & {
+        httpStatus?: number;
+      };
+      err.httpStatus = xhr.status;
+      reject(err);
+    };
+
+    xhr.onerror = () => {
+      const err = new Error('Koneksi jaringan terputus saat mengunggah ke Google Drive.') as Error & {
+        isNetworkError?: boolean;
+      };
+      err.isNetworkError = true;
+      reject(err);
+    };
+
+    xhr.onabort = () => {
+      reject(new Error('Unggahan ke Google Drive dibatalkan.'));
+    };
+
+    xhr.send(chunkBlob);
+  });
+}
+
+async function sendResumableChunkWithRetry(
+  sessionUri: string,
+  chunkBlob: Blob,
+  start: number,
+  end: number,
+  totalBytes: number,
+  onChunkProgress?: (loadedBytes: number) => void
+): Promise<{ status: number; data?: { id: string; name: string; size: number } }> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await sendResumableChunkOnce(
+        sessionUri,
+        chunkBlob,
+        start,
+        end,
+        totalBytes,
+        onChunkProgress
+      );
+    } catch (err) {
+      const e = err as Error & { httpStatus?: number; isNetworkError?: boolean };
+      const retryable =
+        Boolean(e.isNetworkError) ||
+        e.httpStatus === 500 ||
+        e.httpStatus === 502 ||
+        e.httpStatus === 503 ||
+        e.httpStatus === 504;
+      if (retryable && attempt < 2 && (typeof navigator === 'undefined' || navigator.onLine)) {
+        attempt += 1;
+        await new Promise((r) => setTimeout(r, 700 * attempt));
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 export async function uploadEncryptedBlobToDrive(
@@ -91,6 +294,49 @@ export async function uploadEncryptedBlobToDrive(
   encryptedBytes: Uint8Array,
   onProgress?: (percent: number) => void
 ): Promise<{ id: string; name: string; size: number }> {
+  // Use official Resumable Upload for payloads > 4 MiB (prevents mobile timeouts & extra array copies)
+  if (encryptedBytes.byteLength > MULTIPART_THRESHOLD_BYTES) {
+    const total = encryptedBytes.byteLength;
+    const sessionUri = await initiateResumableUploadSession(
+      accessToken,
+      folderId,
+      driveFileName,
+      total
+    );
+
+    let offset = 0;
+    while (offset < total) {
+      const nextEndExclusive = Math.min(offset + RESUMABLE_PUT_CHUNK_BYTES, total);
+      const chunkSlice = encryptedBytes.subarray(offset, nextEndExclusive);
+      const chunkBlob = new Blob([toBlobPart(chunkSlice)], { type: 'application/octet-stream' });
+
+      const result = await sendResumableChunkWithRetry(
+        sessionUri,
+        chunkBlob,
+        offset,
+        nextEndExclusive - 1,
+        total,
+        (loaded) => {
+          if (onProgress) {
+            onProgress(Math.min(99, Math.round(((offset + loaded) / total) * 100)));
+          }
+        }
+      );
+
+      offset = nextEndExclusive;
+      if (onProgress) {
+        onProgress(Math.round((offset / total) * 100));
+      }
+
+      if (result.data) {
+        return result.data;
+      }
+    }
+
+    throw new Error('Unggahan resumable ke Google Drive selesai tanpa metadata file.');
+  }
+
+  // <= 4 MiB: Multipart upload using Blob parts (zero extra Uint8Array concatenation copy)
   const boundary = `brankas_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
   const metadata = JSON.stringify({
     name: driveFileName,
@@ -104,11 +350,7 @@ export async function uploadEncryptedBlobToDrive(
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`
   );
   const part3 = encoder.encode(`\r\n--${boundary}--`);
-
-  const body = new Uint8Array(part1.byteLength + encryptedBytes.byteLength + part3.byteLength);
-  body.set(part1, 0);
-  body.set(encryptedBytes, part1.byteLength);
-  body.set(part3, part1.byteLength + encryptedBytes.byteLength);
+  const bodyBlob = new Blob([part1, toBlobPart(encryptedBytes), part3]);
 
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -139,14 +381,14 @@ export async function uploadEncryptedBlobToDrive(
           reject(new Error('Respon unggahan Google Drive tidak valid.'));
         }
       } else {
-        let msg = `Gagal mengunggah ke Google Drive (HTTP ${xhr.status})`;
+        let rawMsg = '';
         try {
           const parsed = JSON.parse(xhr.responseText);
-          if (parsed?.error?.message) msg = parsed.error.message;
+          if (parsed?.error?.message) rawMsg = String(parsed.error.message);
         } catch {
           // ignore
         }
-        reject(new Error(msg));
+        reject(new Error(translateDriveHttpError(xhr.status, rawMsg)));
       }
     };
 
@@ -154,8 +396,149 @@ export async function uploadEncryptedBlobToDrive(
       reject(new Error('Koneksi jaringan terputus saat mengunggah ke Google Drive.'));
     };
 
-    xhr.send(body);
+    xhr.onabort = () => {
+      reject(new Error('Unggahan ke Google Drive dibatalkan.'));
+    };
+
+    xhr.send(bodyBlob);
   });
+}
+
+/**
+ * Memory-safe streaming VLT2 encryption + Google Drive Resumable Upload for large files (> 16 MiB).
+ * Only holds ~4-8 MiB in memory at any point so mobile browsers never crash with OOM.
+ */
+export async function uploadStreamingVlt2ToDrive(params: {
+  accessToken: string;
+  folderId: string;
+  driveFileName: string;
+  file: File;
+  passphrase: string;
+  onStage?: (stage: 'enkripsi' | 'unggah', encryptedSize: number) => void;
+  onProgress?: (percent: number) => void;
+}): Promise<{ id: string; name: string; size: number; encryptedSize: number; sha256: string }> {
+  const { accessToken, folderId, driveFileName, file, passphrase, onStage, onProgress } = params;
+
+  const { chunkCount, totalEncryptedSize, headerBytes, encryptChunk } =
+    await createVlt2StreamingEncryptor(file.size, passphrase);
+
+  onStage?.('enkripsi', totalEncryptedSize);
+  onProgress?.(5);
+
+  const sessionUri = await initiateResumableUploadSession(
+    accessToken,
+    folderId,
+    driveFileName,
+    totalEncryptedSize
+  );
+
+  onStage?.('unggah', totalEncryptedSize);
+
+  const sha256 = new Sha256Stream();
+  const pendingParts: Uint8Array[] = [];
+  let pendingBytes = 0;
+  let uploadedOffset = 0;
+
+  const pushPart = (part: Uint8Array) => {
+    pendingParts.push(part);
+    pendingBytes += part.byteLength;
+  };
+
+  const takeBlob = (exactCount: number): Blob => {
+    const outParts: BlobPart[] = [];
+    let needed = exactCount;
+    while (needed > 0 && pendingParts.length > 0) {
+      const head = pendingParts[0];
+      if (head.byteLength <= needed) {
+        outParts.push(toBlobPart(head));
+        needed -= head.byteLength;
+        pendingParts.shift();
+      } else {
+        outParts.push(toBlobPart(head.subarray(0, needed)));
+        pendingParts[0] = head.subarray(needed);
+        needed = 0;
+      }
+    }
+    pendingBytes -= exactCount;
+    return new Blob(outParts, { type: 'application/octet-stream' });
+  };
+
+  pushPart(headerBytes);
+
+  for (let i = 0; i < chunkCount; i++) {
+    const start = i * VLT2_CHUNK_SIZE;
+    const end = Math.min(file.size, start + VLT2_CHUNK_SIZE);
+    const plainBuffer = await file.slice(start, end).arrayBuffer();
+    const plainBytes = new Uint8Array(plainBuffer);
+
+    sha256.update(plainBytes);
+    const encryptedFrame = await encryptChunk(i, plainBytes);
+    pushPart(encryptedFrame);
+
+    // Flush exact 4 MiB (16 * 256 KiB) aligned chunks whenever more bytes still remain after
+    while (
+      pendingBytes >= RESUMABLE_PUT_CHUNK_BYTES &&
+      uploadedOffset + RESUMABLE_PUT_CHUNK_BYTES < totalEncryptedSize
+    ) {
+      const chunkBlob = takeBlob(RESUMABLE_PUT_CHUNK_BYTES);
+      const chunkStart = uploadedOffset;
+      const chunkEnd = uploadedOffset + RESUMABLE_PUT_CHUNK_BYTES - 1;
+
+      await sendResumableChunkWithRetry(
+        sessionUri,
+        chunkBlob,
+        chunkStart,
+        chunkEnd,
+        totalEncryptedSize,
+        (loaded) => {
+          if (onProgress) {
+            const pct = 5 + Math.round(((chunkStart + loaded) / totalEncryptedSize) * 90);
+            onProgress(Math.min(95, pct));
+          }
+        }
+      );
+
+      uploadedOffset += RESUMABLE_PUT_CHUNK_BYTES;
+      onProgress?.(Math.min(95, 5 + Math.round((uploadedOffset / totalEncryptedSize) * 90)));
+    }
+
+    await yieldToUi();
+  }
+
+  // Final PUT flushes remaining bytes (from uploadedOffset to totalEncryptedSize - 1)
+  const remaining = totalEncryptedSize - uploadedOffset;
+  if (remaining <= 0 || remaining !== pendingBytes) {
+    throw new Error('Ukuran akhir kontainer VLT2 tidak konsisten sebelum finalisasi unggahan.');
+  }
+
+  const finalBlob = takeBlob(remaining);
+  const finalRes = await sendResumableChunkWithRetry(
+    sessionUri,
+    finalBlob,
+    uploadedOffset,
+    totalEncryptedSize - 1,
+    totalEncryptedSize,
+    (loaded) => {
+      if (onProgress) {
+        const pct = 5 + Math.round(((uploadedOffset + loaded) / totalEncryptedSize) * 90);
+        onProgress(Math.min(97, pct));
+      }
+    }
+  );
+
+  if (!finalRes.data) {
+    throw new Error('Google Drive tidak mengembalikan ID file setelah unggahan selesai.');
+  }
+
+  onProgress?.(98);
+
+  return {
+    id: finalRes.data.id,
+    name: finalRes.data.name,
+    size: finalRes.data.size,
+    encryptedSize: totalEncryptedSize,
+    sha256: sha256.digestHex(),
+  };
 }
 
 export async function downloadEncryptedBlobFromDrive(

@@ -128,34 +128,62 @@ export async function refreshDriveToken(loginHint?: string): Promise<string> {
     return activeDriveAuthPromise;
   }
 
-  const provider = createGoogleDriveProvider(loginHint || auth.currentUser?.email || undefined);
+  const expectedEmail = (loginHint || auth.currentUser?.email || '').trim().toLowerCase();
+  const provider = createGoogleDriveProvider(expectedEmail || undefined);
   isSigningIn = true;
 
   activeDriveAuthPromise = (async () => {
     try {
-      const driveResult = auth.currentUser
-        ? await reauthenticateWithPopup(auth.currentUser, provider)
-        : await signInWithPopup(auth, provider);
+      let driveResult;
+      if (auth.currentUser) {
+        try {
+          driveResult = await reauthenticateWithPopup(auth.currentUser, provider);
+        } catch (reauthErr: unknown) {
+          const reauthCode = (reauthErr as { code?: string })?.code;
+          if (
+            reauthCode === 'auth/internal-error' ||
+            reauthCode === 'auth/operation-not-supported-in-this-environment' ||
+            reauthCode === 'auth/credential-already-in-use'
+          ) {
+            driveResult = await signInWithPopup(auth, provider);
+          } else {
+            throw reauthErr;
+          }
+        }
+      } else {
+        driveResult = await signInWithPopup(auth, provider);
+      }
+
+      const signedEmail = (driveResult.user?.email || '').trim().toLowerCase();
+      if (expectedEmail && signedEmail && signedEmail !== expectedEmail) {
+        throw new Error(
+          `Akun Google yang dipilih (${signedEmail}) berbeda dengan akun login (${expectedEmail}). Pilih akun ${expectedEmail}.`
+        );
+      }
+
       const credential = GoogleAuthProvider.credentialFromResult(driveResult);
       if (!credential?.accessToken) {
-        throw new Error('Token akses Google Drive tidak diterima dari Google. Pastikan izin Google Drive dicentang saat masuk.');
+        throw new Error(
+          'Token akses Google Drive tidak diterima dari Google. Pastikan izin Google Drive dicentang saat masuk.'
+        );
       }
       cachedAccessToken = credential.accessToken;
       return cachedAccessToken;
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        throw new Error('Otorisasi Google Drive dibatalkan sebelum selesai.');
+        throw new Error(
+          'Jendela izin Google Drive ditutup sebelum selesai. Jika memakai browser dalam aplikasi (Custom Tab), buka di Chrome penuh lalu coba lagi.'
+        );
       }
       if (code === 'auth/popup-blocked') {
         throw new Error(
-          'Popup izin Google Drive diblokir browser. Izinkan popup di Chrome atau buka aplikasi di tab penuh, lalu klik Hubungkan Google Drive lagi.'
+          'Popup izin Google Drive diblokir browser. Izinkan popup di Chrome atau buka aplikasi di tab penuh Chrome, lalu klik Hubungkan Google Drive lagi.'
         );
       }
       if (code === 'auth/user-mismatch') {
-        const expectedEmail = loginHint || auth.currentUser?.email || 'akun login Anda';
         throw new Error(
-          `Akun Google yang dipilih berbeda. Pilih akun ${expectedEmail} agar file masuk ke Google Drive akun Anda.`
+          `Akun Google yang dipilih berbeda. Pilih akun ${expectedEmail || 'akun login Anda'} agar file masuk ke Google Drive akun Anda.`
         );
       }
       if (code === 'auth/unauthorized-domain') {
@@ -164,10 +192,15 @@ export async function refreshDriveToken(loginHint?: string): Promise<string> {
           `Domain${host ? ` "${host}"` : ''} belum didaftarkan di Authorized Domains proyek Firebase (${ACTIVE_FIREBASE_PROJECT_ID}).`
         );
       }
+      if (code === 'auth/network-request-failed') {
+        throw new Error('Koneksi internet terganggu saat menghubungi Google Drive. Periksa jaringan lalu coba lagi.');
+      }
       if (err instanceof Error && !err.message.includes('Firebase:')) {
         throw err;
       }
-      throw new Error('Gagal menghubungkan izin Google Drive. Silakan coba lagi.');
+      throw new Error(
+        'Gagal menghubungkan izin Google Drive di jendela ini. Jika popup putih/macet di browser dalam aplikasi, pilih menu titik tiga → "Buka di Chrome" lalu unggah ulang.'
+      );
     } finally {
       isSigningIn = false;
       activeDriveAuthPromise = null;

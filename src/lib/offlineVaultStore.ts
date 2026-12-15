@@ -47,10 +47,15 @@ function openOfflineDb(): Promise<IDBDatabase> {
   });
 }
 
+const MAX_CACHEABLE_BYTES = 20 * 1024 * 1024;
+
 export async function cacheEncryptedContainer(
   fileId: string,
   encryptedBytes: Uint8Array
 ): Promise<void> {
+  if (encryptedBytes.byteLength > MAX_CACHEABLE_BYTES) {
+    return;
+  }
   try {
     const db = await openOfflineDb();
     await new Promise<void>((resolve, reject) => {

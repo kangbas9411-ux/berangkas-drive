@@ -17,11 +17,13 @@ import {
   compressLossless,
   computeSha256Hex,
   encryptVaultContainer,
+  yieldToUi,
 } from '../lib/cryptoVault';
 import {
   DriveAuthExpiredError,
   ensureVaultFolder,
   uploadEncryptedBlobToDrive,
+  uploadStreamingVlt2ToDrive,
 } from '../lib/driveClient';
 import { createVaultFileRecord } from '../lib/vaultFirestore';
 import {
@@ -30,6 +32,9 @@ import {
 } from '../lib/offlineVaultStore';
 import { calcSavingsPercent, formatBytes, inferCategory } from '../lib/formatters';
 import { generateSafeId, inferCardIdFromFile, VAULT_LIMITS } from '../types/vault';
+
+const LARGE_STREAMING_THRESHOLD_BYTES = 16 * 1024 * 1024; // > 16 MiB uses chunked streaming VLT2
+const MAX_OFFLINE_QUEUE_BYTES = 20 * 1024 * 1024; // > 20 MiB requires online upload to avoid mobile OOM
 
 interface QueuedFileItem {
   localId: string;
@@ -90,7 +95,14 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
 
   const updateItem = useCallback((localId: string, patch: Partial<QueuedFileItem>) => {
     setQueue((prev) =>
-      prev.map((item) => (item.localId === localId ? { ...item, ...patch } : item))
+      prev.map((item) => {
+        if (item.localId !== localId) return item;
+        const keys = Object.keys(patch) as Array<keyof QueuedFileItem>;
+        if (keys.length === 1 && keys[0] === 'progress' && item.progress === patch.progress) {
+          return item;
+        }
+        return { ...item, ...patch };
+      })
     );
   }, []);
 
@@ -99,7 +111,19 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
       if (!passphrase || itemsToProcess.length === 0) return;
       const online = typeof navigator === 'undefined' ? true : navigator.onLine;
       let token = initialToken;
+      let wakeLockSentinel: { release: () => Promise<void> } | null = null;
+      try {
+        const navWithWakeLock = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        };
+        if (navWithWakeLock.wakeLock) {
+          wakeLockSentinel = await navWithWakeLock.wakeLock.request('screen');
+        }
+      } catch {
+        // Wake Lock is optional and not supported on all browsers
+      }
 
+      try {
       let folderId = cachedFolderId || '';
       if (online && token) {
         try {
@@ -107,10 +131,22 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
         } catch (err) {
           if (err instanceof DriveAuthExpiredError) {
             const refreshed = await onRequestDriveAuth();
-            if (!refreshed) throw err;
+            if (!refreshed) {
+              const msg =
+                'Sesi izin Google Drive berakhir dan gagal disegarkan. Klik Unggah untuk menghubungkan ulang.';
+              itemsToProcess.forEach((it) =>
+                updateItem(it.localId, { stage: 'gagal', error: msg })
+              );
+              throw new Error(msg);
+            }
             token = refreshed;
             folderId = await ensureVaultFolder(token, cachedFolderId || undefined);
           } else {
+            const msg =
+              err instanceof Error ? err.message : 'Gagal mengakses folder BrankasDrive di Google Drive.';
+            itemsToProcess.forEach((it) =>
+              updateItem(it.localId, { stage: 'gagal', error: msg })
+            );
             throw err;
           }
         }
@@ -122,22 +158,6 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
 
       const processSingleItem = async (item: QueuedFileItem) => {
         try {
-          updateItem(item.localId, { stage: 'kompresi', progress: 20, error: undefined });
-          const buffer = await item.file.arrayBuffer();
-          const originalBytes = new Uint8Array(buffer);
-          const sha256 = await computeSha256Hex(originalBytes);
-          const { payload: compressedPayload, algo } = compressLossless(originalBytes);
-
-          updateItem(item.localId, {
-            stage: 'enkripsi',
-            progress: 45,
-            compressedSize: compressedPayload.byteLength,
-            compressionAlgo: algo,
-          });
-
-          const encryptedContainer = await encryptVaultContainer(compressedPayload, algo, passphrase);
-          const fileId = generateSafeId('vlt');
-          const driveFileName = `${fileId}.vlt`;
           const safeOriginalName = (item.file.name || 'file-tanpa-nama').slice(
             0,
             VAULT_LIMITS.maxFileNameLength
@@ -147,12 +167,125 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
             VAULT_LIMITS.maxMimeTypeLength
           );
           const resolvedCardId = targetCardId || inferCardIdFromFile(safeOriginalName, safeMimeType);
+          const fileId = generateSafeId('vlt');
+          const driveFileName = `${fileId}.vlt`;
 
-          // Always cache encrypted container locally for offline viewing/decryption
-          await cacheEncryptedContainer(fileId, encryptedContainer);
+          // Large file path (> 16 MiB): stream chunked VLT2 encryption + Drive Resumable Upload
+          // so mobile browsers only use ~10 MiB RAM regardless of video/file size.
+          if (item.file.size > LARGE_STREAMING_THRESHOLD_BYTES) {
+            if (!online || !token) {
+              throw new Error(
+                'File di atas 16 MB memerlukan koneksi internet & sesi Google Drive aktif agar tidak memenuhi memori perangkat.'
+              );
+            }
 
-          // If offline, save encrypted container into IndexedDB sync queue
+            updateItem(item.localId, {
+              stage: 'enkripsi',
+              progress: 5,
+              compressedSize: item.file.size,
+              compressionAlgo: 'none',
+              error: undefined,
+            });
+            await yieldToUi();
+
+            const runStreaming = async (activeToken: string) =>
+              uploadStreamingVlt2ToDrive({
+                accessToken: activeToken,
+                folderId,
+                driveFileName,
+                file: item.file,
+                passphrase,
+                onStage: (stage, encryptedSize) => {
+                  updateItem(item.localId, { stage, encryptedSize });
+                },
+                onProgress: (pct) => {
+                  updateItem(item.localId, { progress: pct });
+                },
+              });
+
+            let streamed;
+            try {
+              streamed = await runStreaming(token);
+            } catch (err) {
+              if (err instanceof DriveAuthExpiredError) {
+                const refreshed = await onRequestDriveAuth();
+                if (!refreshed) throw err;
+                token = refreshed;
+                folderId = await ensureVaultFolder(token, folderId || cachedFolderId || undefined);
+                streamed = await runStreaming(token);
+              } else {
+                throw err;
+              }
+            }
+
+            await createVaultFileRecord({
+              fileId,
+              ownerUid,
+              ownerEmail,
+              cardId: resolvedCardId,
+              entryKind: 'file',
+              driveFileId: streamed.id,
+              driveFileName: streamed.name || driveFileName,
+              driveFolderId: folderId,
+              originalName: safeOriginalName,
+              mimeType: safeMimeType,
+              category: inferCategory(safeOriginalName, safeMimeType),
+              originalSize: item.file.size,
+              compressedSize: item.file.size,
+              encryptedSize: streamed.encryptedSize,
+              compressionAlgo: 'none',
+              encryptionAlgo: 'AES-256-GCM',
+              sha256: streamed.sha256,
+            });
+
+            updateItem(item.localId, {
+              stage: 'selesai',
+              progress: 100,
+              encryptedSize: streamed.encryptedSize,
+              selected: false,
+            });
+            return;
+          }
+
+          // Standard file path (<= 16 MiB): lossless compression + VLT1 AES-256-GCM
+          updateItem(item.localId, { stage: 'kompresi', progress: 15, error: undefined });
+          await yieldToUi();
+
+          let buffer: ArrayBuffer | null = await item.file.arrayBuffer();
+          let originalBytes: Uint8Array | null = new Uint8Array(buffer);
+          const originalSize = originalBytes.byteLength;
+          const sha256 = await computeSha256Hex(originalBytes);
+          const { payload: compressedPayload, algo } = compressLossless(originalBytes, {
+            fileName: safeOriginalName,
+            mimeType: safeMimeType,
+          });
+          const compressedSize = compressedPayload.byteLength;
+
+          updateItem(item.localId, {
+            stage: 'enkripsi',
+            progress: 40,
+            compressedSize,
+            compressionAlgo: algo,
+          });
+          await yieldToUi();
+
+          const encryptedContainer = await encryptVaultContainer(compressedPayload, algo, passphrase);
+          // Release raw input buffers ASAP so mobile GC can reclaim memory before network upload
+          buffer = null;
+          originalBytes = null;
+
+          // Cache smaller encrypted containers locally for offline viewing/decryption
+          if (encryptedContainer.byteLength <= MAX_OFFLINE_QUEUE_BYTES) {
+            await cacheEncryptedContainer(fileId, encryptedContainer);
+          }
+
           if (!online || !token) {
+            if (encryptedContainer.byteLength > MAX_OFFLINE_QUEUE_BYTES) {
+              throw new Error(
+                'Ukuran file melebihi batas antrean offline (20 MB). Hubungkan internet untuk mengunggah langsung.'
+              );
+            }
+
             await enqueueOfflineUpload({
               fileId,
               ownerUid,
@@ -163,8 +296,8 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
               originalName: safeOriginalName,
               mimeType: safeMimeType,
               category: inferCategory(safeOriginalName, safeMimeType),
-              originalSize: originalBytes.byteLength,
-              compressedSize: compressedPayload.byteLength,
+              originalSize,
+              compressedSize,
               encryptedSize: encryptedContainer.byteLength,
               compressionAlgo: algo,
               encryptionAlgo: 'AES-256-GCM',
@@ -230,8 +363,8 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
             originalName: safeOriginalName,
             mimeType: safeMimeType,
             category: inferCategory(safeOriginalName, safeMimeType),
-            originalSize: originalBytes.byteLength,
-            compressedSize: compressedPayload.byteLength,
+            originalSize,
+            compressedSize,
             encryptedSize: encryptedContainer.byteLength,
             compressionAlgo: algo,
             encryptionAlgo: 'AES-256-GCM',
@@ -248,8 +381,13 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
         }
       };
 
-      // Upload up to 3 marked files concurrently for fast batch uploading
-      const concurrency = 3;
+      // Streamed VLT2 files (>16 MiB) only hold ~10 MiB RAM each, so 2 concurrent workers stay fast & safe on mobile.
+      // Only medium in-memory VLT1 files (5-16 MiB) serialize at 1 worker to keep peak RAM low.
+      const hasMediumInMemoryFile = itemsToProcess.some(
+        (it) => it.file.size > 5 * 1024 * 1024 && it.file.size <= LARGE_STREAMING_THRESHOLD_BYTES
+      );
+      const concurrency = hasMediumInMemoryFile ? 1 : 2;
+
       let cursor = 0;
       const workers = Array.from({ length: Math.min(concurrency, itemsToProcess.length) }, async () => {
         while (cursor < itemsToProcess.length) {
@@ -257,10 +395,18 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
           const target = itemsToProcess[nextIdx];
           if (target) {
             await processSingleItem(target);
+            await yieldToUi();
           }
         }
       });
       await Promise.all(workers);
+      } finally {
+        if (wakeLockSentinel) {
+          void wakeLockSentinel.release().catch(() => {
+            // ignore
+          });
+        }
+      }
     },
     [
       cachedFolderId,
@@ -275,6 +421,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
   );
 
   // Automatic upload mode when user explicitly checks "Otomatis"
+  // Notice isProcessing is intentionally NOT in dependencies to prevent infinite retry loops on error.
   useEffect(() => {
     if (!open || !autoUpload || !passphrase || !accessToken || isProcessingRef.current) return;
     const readyItems = queue.filter((q) => q.stage === 'antre' && q.selected);
@@ -292,7 +439,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
         isProcessingRef.current = false;
         setIsProcessing(false);
       });
-  }, [open, autoUpload, passphrase, accessToken, queue, isProcessing, executeUploadBatch]);
+  }, [open, autoUpload, passphrase, accessToken, queue, executeUploadBatch]);
 
   if (!open) return null;
 
@@ -447,12 +594,12 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                   <p className="text-xs font-bold text-emerald-950 truncate">
                     Google Drive Terhubung &amp; Diingat ({ownerEmail})
                   </p>
-                  <p className="text-[11px] text-slate-700">
+                  <p className="text-[11px] text-slate-700 leading-snug">
                     {accessToken
                       ? autoUpload
-                        ? 'File yang dipilih langsung otomatis dikompresi, dienkripsi & masuk ke Google Drive akun Anda.'
+                        ? 'File yang dipilih langsung otomatis diproses, dienkripsi & diunggah ke Google Drive akun Anda.'
                         : 'Tandai file yang ingin diunggah lalu klik Unggah Sekaligus.'
-                      : 'Akun Drive sudah diingat. Tandai file lalu klik Unggah Sekaligus untuk langsung mengunggah.'}
+                      : 'Akun Drive diingat. Sesi browser baru perlu 1x klik konfirmasi saat tombol Unggah ditekan.'}
                   </p>
                 </div>
               </div>
@@ -760,6 +907,8 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                   ? 'Mengunggah...'
                   : !accessToken && !driveRemembered
                   ? `Hubungkan & Unggah (${markedCount > 0 ? markedCount : pendingCount})`
+                  : !accessToken
+                  ? `Aktifkan & Unggah (${markedCount > 0 ? markedCount : pendingCount})`
                   : `Unggah Sekaligus (${markedCount > 0 ? markedCount : pendingCount})`}
               </button>
             )}
