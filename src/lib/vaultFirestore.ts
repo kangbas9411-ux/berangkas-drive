@@ -524,19 +524,66 @@ export async function createVaultFileRecord(
 ): Promise<void> {
   const path = `vaultFiles/${record.fileId}`;
   try {
-    await setDoc(doc(db, 'vaultFiles', record.fileId), {
-      ...record,
+    const payload: Record<string, unknown> = {
+      fileId: record.fileId,
+      ownerUid: record.ownerUid,
       ownerEmail: record.ownerEmail.trim().toLowerCase(),
-      originalName: record.originalName.slice(0, VAULT_LIMITS.maxFileNameLength),
-      mimeType: (record.mimeType || 'application/octet-stream').slice(0, VAULT_LIMITS.maxMimeTypeLength),
+      cardId: record.cardId,
+      entryKind: record.entryKind,
       driveFileId: record.driveFileId.slice(0, VAULT_LIMITS.maxDriveIdLength),
       driveFileName: record.driveFileName.slice(0, VAULT_LIMITS.maxDriveIdLength),
       driveFolderId: record.driveFolderId.slice(0, VAULT_LIMITS.maxDriveIdLength),
+      originalName: record.originalName.slice(0, VAULT_LIMITS.maxFileNameLength),
+      mimeType: (record.mimeType || 'application/octet-stream').slice(
+        0,
+        VAULT_LIMITS.maxMimeTypeLength
+      ),
+      category: record.category,
+      originalSize: record.originalSize,
+      compressedSize: record.compressedSize,
+      encryptedSize: record.encryptedSize,
+      compressionAlgo: record.compressionAlgo,
+      encryptionAlgo: record.encryptionAlgo,
+      sha256: record.sha256,
       createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    if (record.storageProvider) {
+      payload.storageProvider = record.storageProvider;
+    }
+    if (record.inlineCiphertext) {
+      if (record.inlineCiphertext.length > VAULT_LIMITS.maxInlineCiphertextLength) {
+        throw new Error('Ukuran data inline melebihi batas Brankas Cloud (750 KB).');
+      }
+      payload.inlineCiphertext = record.inlineCiphertext;
+    }
+    if (
+      record.encryptedThumb &&
+      record.encryptedThumb.length >= 1 &&
+      record.encryptedThumb.length <= VAULT_LIMITS.maxEncryptedThumbLength
+    ) {
+      payload.encryptedThumb = record.encryptedThumb;
+    }
+
+    await setDoc(doc(db, 'vaultFiles', record.fileId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function saveVaultFileThumb(fileId: string, encryptedThumb: string): Promise<void> {
+  if (!encryptedThumb || encryptedThumb.length > VAULT_LIMITS.maxEncryptedThumbLength) {
+    return;
+  }
+  const path = `vaultFiles/${fileId}`;
+  try {
+    await updateDoc(doc(db, 'vaultFiles', fileId), {
+      encryptedThumb,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

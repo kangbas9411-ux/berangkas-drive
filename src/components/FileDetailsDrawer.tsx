@@ -224,9 +224,13 @@ export const FileDetailsDrawer: React.FC<FileDetailsDrawerProps> = ({
             </div>
 
             <div>
-              <p className="text-slate-700 mb-1">Nama Kontainer Samaran di Google Drive</p>
+              <p className="text-slate-700 mb-1">Lokasi Penyimpanan Terenkripsi</p>
               <p className="font-mono text-[11px] bg-white/85 border border-emerald-500/35 rounded-xl p-2.5 break-all text-slate-800">
-                {file.driveFileName} (ID: {file.driveFileId})
+                {file.storageProvider === 'firestore' || file.driveFileId === 'firestore_inline'
+                  ? `Brankas Cloud (Firestore) · ${file.driveFileName}`
+                  : file.storageProvider === 'both'
+                  ? `Brankas Cloud + Google Drive · ${file.driveFileName} (ID: ${file.driveFileId})`
+                  : `Google Drive · ${file.driveFileName} (ID: ${file.driveFileId})`}
               </p>
             </div>
           </div>

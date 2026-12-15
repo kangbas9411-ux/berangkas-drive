@@ -7,6 +7,8 @@
 4. **Strict Ownership & Immutability**: Users can only read/write `vaultFiles` and `vaultConfig` where `ownerUid == request.auth.uid` (or `uid == request.auth.uid`), and `ownerUid`, `ownerEmail`, `uid`, `fileId`, `driveFileId`, `sha256`, and `createdAt` are immutable after creation.
 5. **PII Isolation**: Member email addresses in `members` and `memberInvites` can never be listed by non-owners; non-owners can only `get` their own `members/{uid}` or `memberInvites/{ownEmailKey}` document.
 6. **Temporal & Volumetric Integrity**: All `createdAt`/`requestedAt`/`updatedAt` timestamps must equal `request.time`, all strings/IDs are bounded by `maxLength`, and `sha256` must match `^[a-f0-9]{64}$`.
+7. **Bounded Inline Cloud Payload**: Optional `storageProvider` must be one of `['drive', 'firestore', 'both']` and optional `inlineCiphertext` must be a string at most `750000` bytes (under Firestore's 1 MiB document ceiling) and immutable after creation.
+8. **Bounded & Write-Once Encrypted Thumbnails**: Optional `encryptedThumb` must be a non-empty AES-256-GCM Base64 string at most `65536` characters and, once set on a `vaultFiles` document, cannot be overwritten or deleted via update.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Unverified Email Spoof**: User with `email: "kangbas9411@gmail.com"` and `email_verified: false` attempts to list `members` -> `PERMISSION_DENIED`.
@@ -21,3 +23,6 @@
 10. **Forged Timestamp Injection**: Active member creates `vaultFiles/{id}` with backdated `createdAt` (`!= request.time`) -> `PERMISSION_DENIED`.
 11. **Immutable Hash Tampering**: Active member updates `vaultFiles/{id}` trying to alter `sha256` or `driveFileId` -> `PERMISSION_DENIED`.
 12. **Member PII Scraping**: Active non-owner member attempts `list` on `members` or `memberInvites` -> `PERMISSION_DENIED`.
+13. **Non-Admin Settings Tampering**: Non-owner active member attempts `update` on `appSettings/public` -> `PERMISSION_DENIED`.
+14. **Oversized Inline Ciphertext Attack**: Active member creates `vaultFiles/{id}` with `inlineCiphertext` > 750,000 characters or unknown `storageProvider` -> `PERMISSION_DENIED`.
+15. **Oversized or Overwritten Thumbnail Attack**: Active member creates `vaultFiles/{id}` with `encryptedThumb` > 65,536 characters or overwrites an existing `encryptedThumb` -> `PERMISSION_DENIED`.

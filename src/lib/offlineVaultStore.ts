@@ -23,6 +23,7 @@ export interface OfflineQueuedUpload {
   compressionAlgo: 'gzip' | 'none';
   encryptionAlgo: 'AES-256-GCM';
   sha256: string;
+  encryptedThumb?: string;
   encryptedBytes: Uint8Array;
   createdAtMs: number;
 }
@@ -187,6 +188,7 @@ export async function getOfflineUploadQueue(ownerUid: string): Promise<OfflineQu
               compressionAlgo: r.compressionAlgo,
               encryptionAlgo: r.encryptionAlgo,
               sha256: r.sha256,
+              encryptedThumb: r.encryptedThumb,
               createdAtMs: r.createdAtMs,
               encryptedBytes: new Uint8Array(r.encryptedBytesBuffer),
             }))

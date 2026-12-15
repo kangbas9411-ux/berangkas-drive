@@ -13,7 +13,7 @@ import { DriveStorageQuota } from '../types/vault';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 const VAULT_FOLDER_NAME = 'BrankasDrive Vault';
-const MULTIPART_THRESHOLD_BYTES = 4 * 1024 * 1024; // 4 MiB (Drive API recommends resumable > 5 MB)
+const MULTIPART_THRESHOLD_BYTES = 4 * 1024 * 1024; // 4 MiB
 const RESUMABLE_PUT_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MiB exact (16 * 256 KiB)
 
 export class DriveAuthExpiredError extends Error {
@@ -26,6 +26,50 @@ export class DriveAuthExpiredError extends Error {
 }
 
 const inFlightFolderPromises = new Map<string, Promise<string>>();
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableHttpStatus(status?: number): boolean {
+  return (
+    status === 408 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
+
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  maxRetries = 3
+): Promise<Response> {
+  let attempt = 0;
+  while (true) {
+    try {
+      const res = await fetch(url, init);
+      if (isRetryableHttpStatus(res.status) && attempt < maxRetries) {
+        attempt += 1;
+        await sleep(800 * Math.pow(2, attempt - 1));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      if (
+        attempt < maxRetries &&
+        (typeof navigator === 'undefined' || navigator.onLine)
+      ) {
+        attempt += 1;
+        await sleep(800 * Math.pow(2, attempt - 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
 
 function translateDriveHttpError(status: number, rawMessage?: string): string {
   const msg = rawMessage || '';
@@ -44,8 +88,8 @@ function translateDriveHttpError(status: number, rawMessage?: string): string {
       return 'Terlalu banyak permintaan ke Google Drive. Tunggu beberapa detik lalu coba lagi.';
     }
   }
-  if (status === 404) {
-    return 'Folder atau sesi unggahan di Google Drive tidak ditemukan. Mencoba ulang sesi baru...';
+  if (status === 404 || status === 410) {
+    return 'Folder atau sesi unggahan di Google Drive tidak ditemukan atau kedaluwarsa.';
   }
   return msg || `Google Drive HTTP ${status}`;
 }
@@ -63,7 +107,11 @@ async function parseDriveError(res: Response): Promise<never> {
   } catch {
     // ignore JSON parse failure
   }
-  throw new Error(translateDriveHttpError(res.status, rawMessage));
+  const err = new Error(translateDriveHttpError(res.status, rawMessage)) as Error & {
+    httpStatus?: number;
+  };
+  err.httpStatus = res.status;
+  throw err;
 }
 
 export async function ensureVaultFolder(
@@ -77,8 +125,8 @@ export async function ensureVaultFolder(
   }
 
   const promise = (async () => {
-    if (existingFolderId) {
-      const checkRes = await fetch(
+    if (existingFolderId && existingFolderId !== 'firestore_cloud') {
+      const checkRes = await fetchWithRetry(
         `${DRIVE_API_BASE}/files/${encodeURIComponent(existingFolderId)}?fields=id,trashed`,
         {
           headers: { Authorization: `Bearer ${accessToken}` },
@@ -99,7 +147,7 @@ export async function ensureVaultFolder(
     const query = encodeURIComponent(
       `name = '${VAULT_FOLDER_NAME}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
     );
-    const searchRes = await fetch(
+    const searchRes = await fetchWithRetry(
       `${DRIVE_API_BASE}/files?q=${query}&fields=files(id,name)&pageSize=5`,
       {
         headers: { Authorization: `Bearer ${accessToken}` },
@@ -114,7 +162,7 @@ export async function ensureVaultFolder(
     }
 
     // Create dedicated folder
-    const createRes = await fetch(`${DRIVE_API_BASE}/files?fields=id`, {
+    const createRes = await fetchWithRetry(`${DRIVE_API_BASE}/files?fields=id`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -152,7 +200,7 @@ async function initiateResumableUploadSession(
     description: 'BrankasDrive Encrypted & Compressed Container',
   };
 
-  const res = await fetch(
+  const res = await fetchWithRetry(
     `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,size`,
     {
       method: 'POST',
@@ -274,20 +322,82 @@ async function sendResumableChunkWithRetry(
       );
     } catch (err) {
       const e = err as Error & { httpStatus?: number; isNetworkError?: boolean };
-      const retryable =
-        Boolean(e.isNetworkError) ||
-        e.httpStatus === 500 ||
-        e.httpStatus === 502 ||
-        e.httpStatus === 503 ||
-        e.httpStatus === 504;
-      if (retryable && attempt < 2 && (typeof navigator === 'undefined' || navigator.onLine)) {
+      const retryable = Boolean(e.isNetworkError) || isRetryableHttpStatus(e.httpStatus);
+      if (retryable && attempt < 4 && (typeof navigator === 'undefined' || navigator.onLine)) {
         attempt += 1;
-        await new Promise((r) => setTimeout(r, 700 * attempt));
+        await sleep(900 * attempt);
         continue;
       }
       throw err;
     }
   }
+}
+
+function sendMultipartOnce(
+  accessToken: string,
+  boundary: string,
+  bodyBlob: Blob,
+  fallbackSize: number,
+  onProgress?: (percent: number) => void
+): Promise<{ id: string; name: string; size: number }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,size`);
+    xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+    xhr.setRequestHeader('Content-Type', `multipart/related; boundary=${boundary}`);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) {
+        onProgress(Math.round((event.loaded / event.total) * 100));
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status === 401) {
+        reject(new DriveAuthExpiredError());
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const parsed = JSON.parse(xhr.responseText);
+          resolve({
+            id: parsed.id,
+            name: parsed.name,
+            size: Number(parsed.size || fallbackSize),
+          });
+        } catch {
+          reject(new Error('Respon unggahan Google Drive tidak valid.'));
+        }
+      } else {
+        let rawMsg = '';
+        try {
+          const parsed = JSON.parse(xhr.responseText);
+          if (parsed?.error?.message) rawMsg = String(parsed.error.message);
+        } catch {
+          // ignore
+        }
+        const err = new Error(translateDriveHttpError(xhr.status, rawMsg)) as Error & {
+          httpStatus?: number;
+        };
+        err.httpStatus = xhr.status;
+        reject(err);
+      }
+    };
+
+    xhr.onerror = () => {
+      const err = new Error('Koneksi jaringan terputus saat mengunggah ke Google Drive.') as Error & {
+        isNetworkError?: boolean;
+      };
+      err.isNetworkError = true;
+      reject(err);
+    };
+
+    xhr.onabort = () => {
+      reject(new Error('Unggahan ke Google Drive dibatalkan.'));
+    };
+
+    xhr.send(bodyBlob);
+  });
 }
 
 export async function uploadEncryptedBlobToDrive(
@@ -339,7 +449,7 @@ export async function uploadEncryptedBlobToDrive(
     throw new Error('Unggahan resumable ke Google Drive selesai tanpa metadata file.');
   }
 
-  // <= 4 MiB: Multipart upload using Blob parts (zero extra Uint8Array concatenation copy)
+  // <= 4 MiB: Multipart upload using Blob parts + transient network/5xx retry
   const boundary = `brankas_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
   const metadata = JSON.stringify({
     name: driveFileName,
@@ -355,56 +465,27 @@ export async function uploadEncryptedBlobToDrive(
   const part3 = encoder.encode(`\r\n--${boundary}--`);
   const bodyBlob = new Blob([part1, toBlobPart(encryptedBytes), part3]);
 
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', `${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,size`);
-    xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
-    xhr.setRequestHeader('Content-Type', `multipart/related; boundary=${boundary}`);
-
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && onProgress) {
-        onProgress(Math.round((event.loaded / event.total) * 100));
+  let attempt = 0;
+  while (true) {
+    try {
+      return await sendMultipartOnce(
+        accessToken,
+        boundary,
+        bodyBlob,
+        encryptedBytes.byteLength,
+        onProgress
+      );
+    } catch (err) {
+      const e = err as Error & { httpStatus?: number; isNetworkError?: boolean };
+      const retryable = Boolean(e.isNetworkError) || isRetryableHttpStatus(e.httpStatus);
+      if (retryable && attempt < 3 && (typeof navigator === 'undefined' || navigator.onLine)) {
+        attempt += 1;
+        await sleep(800 * attempt);
+        continue;
       }
-    };
-
-    xhr.onload = () => {
-      if (xhr.status === 401) {
-        reject(new DriveAuthExpiredError());
-        return;
-      }
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          const parsed = JSON.parse(xhr.responseText);
-          resolve({
-            id: parsed.id,
-            name: parsed.name,
-            size: Number(parsed.size || encryptedBytes.byteLength),
-          });
-        } catch {
-          reject(new Error('Respon unggahan Google Drive tidak valid.'));
-        }
-      } else {
-        let rawMsg = '';
-        try {
-          const parsed = JSON.parse(xhr.responseText);
-          if (parsed?.error?.message) rawMsg = String(parsed.error.message);
-        } catch {
-          // ignore
-        }
-        reject(new Error(translateDriveHttpError(xhr.status, rawMsg)));
-      }
-    };
-
-    xhr.onerror = () => {
-      reject(new Error('Koneksi jaringan terputus saat mengunggah ke Google Drive.'));
-    };
-
-    xhr.onabort = () => {
-      reject(new Error('Unggahan ke Google Drive dibatalkan.'));
-    };
-
-    xhr.send(bodyBlob);
-  });
+      throw err;
+    }
+  }
 }
 
 async function verifyResumableOffset(
@@ -433,17 +514,13 @@ async function verifyResumableOffset(
   }
 }
 
-/**
- * Memory-safe streaming VLT2 encryption + Google Drive Resumable Upload for large files (> 16 MiB).
- * Only holds ~4-8 MiB in memory at any point and emits checkpoints so closed uploads can resume.
- */
-export async function uploadStreamingVlt2ToDrive(params: {
+async function runVlt2UploadAttempt(params: {
   accessToken: string;
   folderId: string;
   driveFileName: string;
   file: File;
   passphrase: string;
-  fileId?: string;
+  fileId: string;
   checkpoint?: Vlt2ResumeCheckpoint;
   onCheckpoint?: (checkpoint: Vlt2ResumeCheckpoint) => void;
   onStage?: (stage: 'enkripsi' | 'unggah', encryptedSize: number) => void;
@@ -455,7 +532,7 @@ export async function uploadStreamingVlt2ToDrive(params: {
     driveFileName,
     file,
     passphrase,
-    fileId = '',
+    fileId,
     checkpoint,
     onCheckpoint,
     onStage,
@@ -578,7 +655,6 @@ export async function uploadStreamingVlt2ToDrive(params: {
     pushPart(encryptedFrame);
 
     let flushedChunk = false;
-    // Flush exact 4 MiB (16 * 256 KiB) aligned chunks whenever more bytes still remain after
     while (
       pendingBytes >= RESUMABLE_PUT_CHUNK_BYTES &&
       uploadedOffset + RESUMABLE_PUT_CHUNK_BYTES < totalEncryptedSize
@@ -626,7 +702,6 @@ export async function uploadStreamingVlt2ToDrive(params: {
     await yieldToUi();
   }
 
-  // Final PUT flushes remaining bytes (from uploadedOffset to totalEncryptedSize - 1)
   const remaining = totalEncryptedSize - uploadedOffset;
   if (remaining <= 0 || remaining !== pendingBytes) {
     throw new Error('Ukuran akhir kontainer VLT2 tidak konsisten sebelum finalisasi unggahan.');
@@ -662,13 +737,51 @@ export async function uploadStreamingVlt2ToDrive(params: {
   };
 }
 
+/**
+ * Memory-safe streaming VLT2 encryption + Google Drive Resumable Upload for large files (> 16 MiB).
+ * Automatically restarts fresh if a resumed Drive session URI expired (HTTP 404/410).
+ */
+export async function uploadStreamingVlt2ToDrive(params: {
+  accessToken: string;
+  folderId: string;
+  driveFileName: string;
+  file: File;
+  passphrase: string;
+  fileId?: string;
+  checkpoint?: Vlt2ResumeCheckpoint;
+  onCheckpoint?: (checkpoint: Vlt2ResumeCheckpoint) => void;
+  onStage?: (stage: 'enkripsi' | 'unggah', encryptedSize: number) => void;
+  onProgress?: (percent: number) => void;
+}): Promise<{ id: string; name: string; size: number; encryptedSize: number; sha256: string }> {
+  const fileId = params.fileId || '';
+  try {
+    return await runVlt2UploadAttempt({
+      ...params,
+      fileId,
+    });
+  } catch (err) {
+    const httpStatus = (err as { httpStatus?: number })?.httpStatus;
+    if (params.checkpoint && (httpStatus === 404 || httpStatus === 410)) {
+      return await runVlt2UploadAttempt({
+        ...params,
+        fileId,
+        checkpoint: undefined,
+      });
+    }
+    throw err;
+  }
+}
+
 export async function downloadEncryptedBlobFromDrive(
   accessToken: string,
   driveFileId: string
 ): Promise<Uint8Array> {
-  const res = await fetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(driveFileId)}?alt=media`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  const res = await fetchWithRetry(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(driveFileId)}?alt=media`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
   if (!res.ok) {
     await parseDriveError(res);
   }
@@ -677,10 +790,16 @@ export async function downloadEncryptedBlobFromDrive(
 }
 
 export async function deleteDriveFile(accessToken: string, driveFileId: string): Promise<void> {
-  const res = await fetch(`${DRIVE_API_BASE}/files/${encodeURIComponent(driveFileId)}`, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  if (!driveFileId || driveFileId === 'firestore_inline') {
+    return;
+  }
+  const res = await fetchWithRetry(
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(driveFileId)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
   if (res.status === 404) {
     return;
   }

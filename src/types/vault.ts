@@ -19,6 +19,8 @@ export const VAULT_LIMITS = {
   maxFeatureTitleLength: 100,
   maxFeatureDescLength: 400,
   maxFooterTextLength: 160,
+  maxInlineCiphertextLength: 750000,
+  maxEncryptedThumbLength: 65536,
 } as const;
 
 export type LandingLayoutMode = 'split-right' | 'split-left' | 'centered';
@@ -158,6 +160,8 @@ export interface MemberInviteRecord {
   updatedAt: unknown;
 }
 
+export type VaultStorageProvider = 'drive' | 'firestore' | 'both';
+
 export interface VaultFileRecord {
   fileId: string;
   ownerUid: string;
@@ -176,6 +180,9 @@ export interface VaultFileRecord {
   compressionAlgo: 'gzip' | 'none';
   encryptionAlgo: 'AES-256-GCM';
   sha256: string;
+  storageProvider?: VaultStorageProvider;
+  inlineCiphertext?: string;
+  encryptedThumb?: string;
   createdAt: unknown;
   updatedAt: unknown;
 }

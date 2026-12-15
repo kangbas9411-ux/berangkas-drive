@@ -101,4 +101,20 @@ export const dirtyDozenSecurityCases = [
     payload: { brandTitle: 'Hacked' },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    name: '14. Oversized inlineCiphertext > 750000 bytes must fail',
+    auth: { uid: 'active-user', email: 'active@example.com', email_verified: true },
+    operation: 'create',
+    path: 'vaultFiles/file-huge-inline',
+    payload: { storageProvider: 'firestore', inlineCiphertextLength: 750001 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '15. Oversized encryptedThumb > 65536 bytes must fail',
+    auth: { uid: 'active-user', email: 'active@example.com', email_verified: true },
+    operation: 'create',
+    path: 'vaultFiles/file-huge-thumb',
+    payload: { encryptedThumbLength: 65537 },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

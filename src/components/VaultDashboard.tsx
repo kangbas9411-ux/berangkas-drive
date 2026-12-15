@@ -7,15 +7,8 @@ import {
   Download,
   Eye,
   EyeOff,
-  FileArchive,
-  FileCode2,
-  FileLock2,
-  FileText,
-  Film,
   FolderLock,
-  Globe,
   HardDrive,
-  Image as ImageIcon,
   Info,
   KeyRound,
   LayoutGrid,
@@ -40,6 +33,7 @@ import {
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { usePersistentUploadManager } from '../hooks/usePersistentUploadManager';
 import {
+  base64ToBytes,
   computeSha256Hex,
   createPassphraseCanary,
   decompressLossless,
@@ -102,13 +96,19 @@ import {
 import { FileDetailsDrawer } from './FileDetailsDrawer';
 import { FileLongPressModal } from './FileLongPressModal';
 import { ForgotPasswordModal } from './ForgotPasswordModal';
+import {
+  clearThumbnailUrlCache,
+  isMediaPreviewable,
+} from '../lib/mediaThumbnail';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import { MediaPreviewModal } from './MediaPreviewModal';
 import { OfflineIndicator } from './OfflineIndicator';
 import { OwnerAccessPanel } from './OwnerAccessPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 import { QuickVaultEntryModal } from './QuickVaultEntryModal';
 import { RegisterPricingModal } from './RegisterPricingModal';
 import { UploadPipelineModal } from './UploadPipelineModal';
+import { VaultFileThumbnail } from './VaultFileThumbnail';
 import { VaultPassphraseModal } from './VaultPassphraseModal';
 
 type ActiveSection = 'vault' | 'members' | 'admin_settings' | 'security';
@@ -245,6 +245,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 
   const [passModalOpen, setPassModalOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState<VaultFileRecord | null>(null);
+  const [mediaPreviewTarget, setMediaPreviewTarget] = useState<VaultFileRecord | null>(null);
   const [decryptedViewer, setDecryptedViewer] = useState<DecryptedViewerPayload | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<VaultFileRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -270,7 +271,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   selectedCardIdRef.current = selectedCardId;
 
   const anyOverlayOpen = Boolean(
-    decryptedViewer ||
+    mediaPreviewTarget ||
+      decryptedViewer ||
       deleteTarget ||
       deleteCardTarget ||
       longPressTarget ||
@@ -288,6 +290,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   );
 
   const modalStateRef = useRef({
+    mediaPreviewTarget: Boolean(mediaPreviewTarget),
     decryptedViewer: Boolean(decryptedViewer),
     deleteTarget: Boolean(deleteTarget),
     deleteCardTarget: Boolean(deleteCardTarget),
@@ -305,6 +308,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     mobileMenuOpen,
   });
   modalStateRef.current = {
+    mediaPreviewTarget: Boolean(mediaPreviewTarget),
     decryptedViewer: Boolean(decryptedViewer),
     deleteTarget: Boolean(deleteTarget),
     deleteCardTarget: Boolean(deleteCardTarget),
@@ -342,6 +346,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     const handlePopState = (event: PopStateEvent) => {
       const m = modalStateRef.current;
       const hadOpenModal =
+        m.mediaPreviewTarget ||
         m.decryptedViewer ||
         m.deleteTarget ||
         m.deleteCardTarget ||
@@ -360,6 +365,10 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 
       if (hadOpenModal) {
         modalHistoryPushedRef.current = false;
+        if (m.mediaPreviewTarget) {
+          setMediaPreviewTarget(null);
+          return;
+        }
         if (m.decryptedViewer) {
           setDecryptedViewer(null);
           return;
@@ -452,6 +461,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   }, [onClearInitialForgot, onDismissStartupQris]);
 
   const openCard = useCallback((cardId: string) => {
+    setCategoryFilter('semua');
+    setSearchQuery('');
     setSection('vault');
     if (selectedCardIdRef.current !== cardId) {
       setSelectedCardId(cardId);
@@ -589,6 +600,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             compressionAlgo: item.compressionAlgo,
             encryptionAlgo: item.encryptionAlgo,
             sha256: item.sha256,
+            encryptedThumb: item.encryptedThumb,
           });
 
           await removeOfflineUpload(item.fileId);
@@ -770,7 +782,13 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         openGlobalSearch();
       } else if (e.key === 'Escape' && globalSearchOpen) {
         const m = modalStateRef.current;
-        if (!m.selectedFile && !m.deleteTarget && !m.decryptedViewer && !m.longPressTarget) {
+        if (
+          !m.selectedFile &&
+          !m.deleteTarget &&
+          !m.decryptedViewer &&
+          !m.mediaPreviewTarget &&
+          !m.longPressTarget
+        ) {
           setGlobalSearchOpen(false);
         }
       }
@@ -778,6 +796,13 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isFeatureLocked, globalSearchOpen, openGlobalSearch]);
+
+  useEffect(() => {
+    if (!passphrase) {
+      clearThumbnailUrlCache();
+      setMediaPreviewTarget(null);
+    }
+  }, [passphrase]);
 
   const stats = useMemo(() => {
     let originalTotal = 0;
@@ -803,48 +828,56 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
       throw new Error('Brankas masih terkunci. Silakan masukkan kata sandi brankas.');
     }
 
-    const cached = await getCachedEncryptedContainer(file.fileId);
     let encryptedBytes: Uint8Array | null = null;
 
-    if (!navigator.onLine) {
-      if (cached) {
-        encryptedBytes = cached;
-      } else {
-        throw new Error(
-          'Perangkat sedang offline dan file ini belum pernah diunduh atau dicache di perangkat ini.'
-        );
-      }
+    // 1. Instant decryption path for items stored in Brankas Cloud (Firestore inlineCiphertext)
+    if (file.inlineCiphertext) {
+      encryptedBytes = base64ToBytes(file.inlineCiphertext);
     } else {
-      try {
-        let token = accessToken;
-        if (!token) {
-          token = await onRefreshDriveAuth();
-        }
-        if (!token) {
-          if (cached) {
-            encryptedBytes = cached;
-          } else {
-            throw new Error('Izin akses Google Drive diperlukan untuk mengambil file dari Drive.');
-          }
-        } else {
-          try {
-            encryptedBytes = await downloadEncryptedBlobFromDrive(token, file.driveFileId);
-          } catch (err) {
-            if (err instanceof DriveAuthExpiredError) {
-              const refreshed = await onRefreshDriveAuth();
-              if (!refreshed) throw err;
-              encryptedBytes = await downloadEncryptedBlobFromDrive(refreshed, file.driveFileId);
-            } else {
-              throw err;
-            }
-          }
-          void cacheEncryptedContainer(file.fileId, encryptedBytes);
-        }
-      } catch (err) {
+      const cached = await getCachedEncryptedContainer(file.fileId);
+
+      if (!navigator.onLine) {
         if (cached) {
           encryptedBytes = cached;
         } else {
-          throw err;
+          throw new Error(
+            'Perangkat sedang offline dan file ini belum pernah diunduh atau dicache di perangkat ini.'
+          );
+        }
+      } else {
+        try {
+          let token = accessToken;
+          if (!token) {
+            token = await onRefreshDriveAuth();
+          }
+          if (!token) {
+            if (cached) {
+              encryptedBytes = cached;
+            } else {
+              throw new Error(
+                'Izin akses Google Drive diperlukan untuk mengambil file dari Drive.'
+              );
+            }
+          } else {
+            try {
+              encryptedBytes = await downloadEncryptedBlobFromDrive(token, file.driveFileId);
+            } catch (err) {
+              if (err instanceof DriveAuthExpiredError) {
+                const refreshed = await onRefreshDriveAuth();
+                if (!refreshed) throw err;
+                encryptedBytes = await downloadEncryptedBlobFromDrive(refreshed, file.driveFileId);
+              } else {
+                throw err;
+              }
+            }
+            void cacheEncryptedContainer(file.fileId, encryptedBytes);
+          }
+        } catch (err) {
+          if (cached) {
+            encryptedBytes = cached;
+          } else {
+            throw err;
+          }
         }
       }
     }
@@ -1120,37 +1153,48 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     setIsDeleting(true);
     setStatusNotice(null);
 
+    const isFirestoreOnly =
+      deleteTarget.storageProvider === 'firestore' ||
+      deleteTarget.driveFileId === 'firestore_inline';
+
     try {
-      let token = accessToken;
-      if (!token) {
-        token = await onRefreshDriveAuth();
-      }
-      if (token) {
-        try {
-          await deleteDriveFile(token, deleteTarget.driveFileId);
-        } catch (err) {
-          if (err instanceof DriveAuthExpiredError) {
-            const refreshed = await onRefreshDriveAuth();
-            if (refreshed) {
-              await deleteDriveFile(refreshed, deleteTarget.driveFileId);
-            } else {
+      if (!isFirestoreOnly) {
+        let token = accessToken;
+        if (!token && deleteTarget.storageProvider !== 'both') {
+          token = await onRefreshDriveAuth();
+        }
+        if (token) {
+          try {
+            await deleteDriveFile(token, deleteTarget.driveFileId);
+          } catch (err) {
+            if (err instanceof DriveAuthExpiredError) {
+              const refreshed = await onRefreshDriveAuth();
+              if (refreshed) {
+                await deleteDriveFile(refreshed, deleteTarget.driveFileId);
+              } else if (deleteTarget.storageProvider !== 'both') {
+                throw err;
+              }
+            } else if (deleteTarget.storageProvider !== 'both') {
               throw err;
             }
-          } else {
-            throw err;
           }
+        } else if (deleteTarget.storageProvider !== 'both') {
+          throw new Error('Izin akses Google Drive diperlukan untuk menghapus file dari Drive.');
         }
-      } else {
-        throw new Error('Izin akses Google Drive diperlukan untuk menghapus file dari Drive.');
       }
 
       await deleteVaultFileRecord(deleteTarget.fileId);
       if (selectedFile?.fileId === deleteTarget.fileId) {
         setSelectedFile(null);
       }
+      if (mediaPreviewTarget?.fileId === deleteTarget.fileId) {
+        setMediaPreviewTarget(null);
+      }
       setStatusNotice({
         type: 'success',
-        message: `${deleteTarget.originalName} telah dihapus dari Google Drive dan indeks brankas.`,
+        message: isFirestoreOnly
+          ? `${deleteTarget.originalName} telah dihapus dari Brankas Cloud.`
+          : `${deleteTarget.originalName} telah dihapus dari Google Drive dan indeks brankas.`,
       });
       setDeleteTarget(null);
     } catch (err) {
@@ -1220,27 +1264,17 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     }
   };
 
-  const renderCategoryIcon = (file: VaultFileRecord) => {
-    if (file.entryKind === 'url') {
-      return <Globe className="w-4 h-4 text-emerald-500 shrink-0" />;
-    }
-    if (file.entryKind === 'html') {
-      return <FileCode2 className="w-4 h-4 text-amber-500 shrink-0" />;
-    }
-    if (file.entryKind === 'note') {
-      return <FileLock2 className="w-4 h-4 text-rose-500 shrink-0" />;
-    }
-    switch (file.category) {
-      case 'gambar':
-        return <ImageIcon className="w-4 h-4 text-blue-500 shrink-0" />;
-      case 'arsip':
-        return <FileArchive className="w-4 h-4 text-amber-500 shrink-0" />;
-      case 'media':
-        return <Film className="w-4 h-4 text-cyan-500 shrink-0" />;
-      default:
-        return <FileText className="w-4 h-4 text-slate-400 shrink-0" />;
-    }
-  };
+  const handleOpenMediaPreview = useCallback(
+    (file: VaultFileRecord) => {
+      setStatusNotice(null);
+      if (!passphrase) {
+        setPassModalOpen(true);
+        return;
+      }
+      setMediaPreviewTarget(file);
+    },
+    [passphrase]
+  );
 
   const navItems: { id: ActiveSection; label: string; icon: React.ReactNode; show: boolean }[] = [
     {
@@ -1897,7 +1931,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                               ? ' (lanjut dari potongan terakhir)'
                               : ''
                           }`
-                        : `${uploadManager.summary.doneCount} file selesai diunggah ke Google Drive`}
+                        : `${uploadManager.summary.doneCount} file selesai disimpan terenkripsi`}
                     </p>
                     {uploadManager.isProcessing && (
                       <div className="w-full h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
@@ -1977,7 +2011,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 
                     <div className="bg-[#0E7490] text-white border border-cyan-300/35 rounded-2xl p-3 sm:p-5 min-w-0 shadow-[0_5px_0_#164E63,0_10px_18px_-6px_rgba(14,116,144,0.35)] sm:shadow-[0_7px_0_#164E63,0_14px_24px_-6px_rgba(14,116,144,0.38)]">
                       <p className="text-[11px] sm:text-xs font-medium text-cyan-100 truncate">
-                        Terpakai di Drive
+                        Terpakai (Cloud &amp; Drive)
                       </p>
                       <p className="font-display text-lg sm:text-2xl font-bold text-white font-mono tabular-nums mt-0.5 sm:mt-1.5 truncate">
                         {formatBytes(stats.storedTotal)}
@@ -2264,6 +2298,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                   activeCard={activeCard}
                   files={filteredFiles}
                   filesLoading={filesLoading}
+                  passphrase={passphrase}
                   folderViewMode={folderViewMode}
                   onChangeFolderViewMode={setFolderViewMode}
                   categoryFilter={categoryFilter}
@@ -2282,10 +2317,12 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                   }}
                   onOpenDetails={(file) => setSelectedFile(file)}
                   onOpenTextViewer={(file) => void handleViewDecryptedText(file)}
+                  onOpenMediaPreview={handleOpenMediaPreview}
                   onDownload={(file) => void handleDownloadFile(file)}
                   onDelete={(file) => setDeleteTarget(file)}
                   onLongPressFile={(file) => setLongPressTarget(file)}
                   isTextPreviewable={isTextPreviewable}
+                  isMediaPreviewable={isMediaPreviewable}
                 />
               )}
             </div>
@@ -2483,7 +2520,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         }}
       />
 
-      {/* Quick Encrypted Entry Modal (URL / HTML / Data Pribadi) */}
+      {/* Quick Encrypted Entry Modal (URL / HTML / Catatan) */}
       <QuickVaultEntryModal
         open={quickEntryOpen}
         cardId={activeCard?.cardId || 'data_pribadi'}
@@ -2499,7 +2536,6 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         ownerEmail={userEmail}
         passphrase={passphrase}
         accessToken={accessToken}
-        driveRemembered={driveRemembered}
         cachedFolderId={vaultConfig?.driveFolderId || ''}
         onFolderResolved={onFolderResolved}
         onRequestUnlock={() => {
@@ -2509,6 +2545,17 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         onRequestDriveAuth={onRefreshDriveAuth}
         driveError={externalError}
         onClearDriveError={onClearExternalError}
+        onSaved={({ fileName, storageProvider }) => {
+          setCategoryFilter('semua');
+          setSearchQuery('');
+          setStatusNotice({
+            type: 'success',
+            message:
+              storageProvider === 'both'
+                ? `"${fileName}" tersimpan terenkripsi di Brankas Cloud + Google Drive.`
+                : `"${fileName}" tersimpan terenkripsi di Brankas Cloud.`,
+          });
+        }}
         onClose={() => setQuickEntryOpen(false)}
       />
 
@@ -2819,6 +2866,18 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         onDownloadRaw={(file) => void handleDownloadFile(file)}
       />
 
+      <MediaPreviewModal
+        file={mediaPreviewTarget}
+        mediaList={(activeCard ? filteredFiles : files).filter((f) => isMediaPreviewable(f))}
+        passphrase={passphrase}
+        decryptAndVerifyBytes={decryptAndVerifyBytes}
+        onSelectFile={(next) => setMediaPreviewTarget(next)}
+        onDownload={(file) => void handleDownloadFile(file)}
+        onOpenDetails={(file) => setSelectedFile(file)}
+        onRequestDelete={(file) => setDeleteTarget(file)}
+        onClose={() => setMediaPreviewTarget(null)}
+      />
+
       {globalSearchOpen && (
         <div
           className="fixed inset-0 z-40 flex items-start justify-center bg-emerald-950/60 backdrop-blur-xs p-3 pt-[max(1rem,env(safe-area-inset-top))] sm:p-6 sm:pt-20"
@@ -2905,18 +2964,40 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                   <div className="space-y-2">
                     {globalSearchResults.map(({ file, resolvedCardId, cardLabel }) => {
                       const isBusy = downloadingId === file.fileId;
+                      const isMedia = isMediaPreviewable(file);
+                      const isText = isTextPreviewable(file);
+                      const openFromSearch = () => {
+                        if (isText) {
+                          void handleViewDecryptedText(file);
+                        } else if (isMedia) {
+                          handleOpenMediaPreview(file);
+                        } else {
+                          setSelectedFile(file);
+                        }
+                      };
                       return (
                         <div
                           key={file.fileId}
                           className="p-3 rounded-xl bg-white/95 border border-emerald-600/30 shadow-xs space-y-2"
                         >
-                          <div className="flex items-start justify-between gap-2.5">
-                            <div className="flex items-start gap-2.5 min-w-0">
-                              <div className="mt-0.5 shrink-0">{renderCategoryIcon(file)}</div>
-                              <div className="min-w-0">
+                          <div className="flex items-center justify-between gap-2.5">
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <button
+                                type="button"
+                                onClick={openFromSearch}
+                                aria-label={`Buka ${file.originalName}`}
+                                className="shrink-0 cursor-pointer"
+                              >
+                                <VaultFileThumbnail
+                                  file={file}
+                                  passphrase={passphrase}
+                                  variant="compact"
+                                />
+                              </button>
+                              <div className="min-w-0 flex-1">
                                 <button
                                   type="button"
-                                  onClick={() => setSelectedFile(file)}
+                                  onClick={openFromSearch}
                                   className="text-sm font-semibold text-slate-900 hover:text-emerald-700 text-left break-words line-clamp-2 cursor-pointer"
                                 >
                                   {file.originalName}
@@ -2943,10 +3024,10 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                             </button>
 
                             <div className="inline-flex items-center gap-1 shrink-0">
-                              {isTextPreviewable(file) && (
+                              {(isText || isMedia) && (
                                 <button
                                   type="button"
-                                  onClick={() => void handleViewDecryptedText(file)}
+                                  onClick={openFromSearch}
                                   disabled={isBusy}
                                   title="Dekripsi dan lihat isi"
                                   className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
@@ -3016,10 +3097,18 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 
       <ConfirmActionModal
         open={Boolean(deleteTarget)}
-        title="Hapus File dari Google Drive?"
+        title={
+          deleteTarget?.storageProvider === 'firestore' ||
+          deleteTarget?.driveFileId === 'firestore_inline'
+            ? 'Hapus Data dari Brankas Cloud?'
+            : 'Hapus File dari Google Drive?'
+        }
         description={
           deleteTarget
-            ? `File "${deleteTarget.originalName}" (${deleteTarget.driveFileName}) akan dihapus permanen dari Google Drive dan indeks BrankasDrive. Tindakan ini tidak dapat dibatalkan.`
+            ? deleteTarget.storageProvider === 'firestore' ||
+              deleteTarget.driveFileId === 'firestore_inline'
+              ? `Item "${deleteTarget.originalName}" akan dihapus permanen dari Brankas Cloud. Tindakan ini tidak dapat dibatalkan.`
+              : `File "${deleteTarget.originalName}" (${deleteTarget.driveFileName}) akan dihapus permanen dari Google Drive dan indeks BrankasDrive. Tindakan ini tidak dapat dibatalkan.`
             : ''
         }
         confirmLabel="Hapus Permanen"

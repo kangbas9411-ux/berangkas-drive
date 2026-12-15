@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  bytesToBase64,
   compressLossless,
   computeSha256Hex,
   encryptVaultContainer,
@@ -20,12 +21,18 @@ import {
   savePersistedUploadTask,
   Vlt2ResumeCheckpoint,
 } from '../lib/offlineVaultStore';
+import { generateEncryptedMediaThumbnail } from '../lib/mediaThumbnail';
 import { createVaultFileRecord } from '../lib/vaultFirestore';
 import { inferCategory } from '../lib/formatters';
-import { generateSafeId, inferCardIdFromFile, VAULT_LIMITS } from '../types/vault';
+import {
+  generateSafeId,
+  inferCardIdFromFile,
+  VAULT_LIMITS,
+} from '../types/vault';
 
 const LARGE_STREAMING_THRESHOLD_BYTES = 16 * 1024 * 1024; // > 16 MiB uses chunked streaming VLT2
 const MAX_OFFLINE_QUEUE_BYTES = 20 * 1024 * 1024; // > 20 MiB requires online upload to avoid mobile OOM
+const SMALL_CLOUD_THRESHOLD_BYTES = 450 * 1024; // <= 450 KiB fits comfortably inside Firestore Brankas Cloud
 
 export type UploadTaskItem = PersistedUploadTask;
 
@@ -121,7 +128,6 @@ export function usePersistentUploadManager({
       }
 
       setQueue((prev) => {
-        // Keep any in-memory session tasks not yet persisted and merge stored ones
         const existingIds = new Set(activeTasks.map((t) => t.localId));
         const extraMemory = prev.filter((p) => p.ownerUid === ownerUid && !existingIds.has(p.localId));
         return [...activeTasks, ...extraMemory];
@@ -171,6 +177,7 @@ export function usePersistentUploadManager({
       if (!passphrase || !ownerUid || itemsToProcess.length === 0) return;
       const online = typeof navigator === 'undefined' ? true : navigator.onLine;
       let token = initialToken;
+      let folderResolutionError: string | null = null;
       let wakeLockSentinel: { release: () => Promise<void> } | null = null;
       try {
         const navWithWakeLock = navigator as Navigator & {
@@ -184,32 +191,35 @@ export function usePersistentUploadManager({
       }
 
       try {
-        let folderId = cachedFolderId || '';
+        let folderId = cachedFolderId && cachedFolderId !== 'firestore_cloud' ? cachedFolderId : '';
         if (online && token) {
           try {
-            folderId = await ensureVaultFolder(token, cachedFolderId || undefined);
+            folderId = await ensureVaultFolder(token, folderId || undefined);
           } catch (err) {
             if (err instanceof DriveAuthExpiredError) {
               const refreshed = await onRequestDriveAuth();
-              if (!refreshed) {
-                const msg =
-                  'Sesi izin Google Drive berakhir dan gagal disegarkan. Klik Unggah untuk menghubungkan ulang.';
-                itemsToProcess.forEach((it) =>
-                  updateItem(it.localId, { stage: 'gagal', error: msg }, true)
-                );
-                throw new Error(msg);
+              if (refreshed) {
+                token = refreshed;
+                try {
+                  folderId = await ensureVaultFolder(token, folderId || undefined);
+                } catch (innerErr) {
+                  folderResolutionError =
+                    innerErr instanceof Error
+                      ? innerErr.message
+                      : 'Gagal mengakses folder BrankasDrive di Google Drive.';
+                  token = null;
+                }
+              } else {
+                folderResolutionError =
+                  'Sesi Google Drive berakhir; file kecil tetap dialihkan ke Brankas Cloud.';
+                token = null;
               }
-              token = refreshed;
-              folderId = await ensureVaultFolder(token, cachedFolderId || undefined);
             } else {
-              const msg =
+              folderResolutionError =
                 err instanceof Error
                   ? err.message
                   : 'Gagal mengakses folder BrankasDrive di Google Drive.';
-              itemsToProcess.forEach((it) =>
-                updateItem(it.localId, { stage: 'gagal', error: msg }, true)
-              );
-              throw err;
+              token = null;
             }
           }
 
@@ -217,6 +227,52 @@ export function usePersistentUploadManager({
             onFolderResolved(folderId);
           }
         }
+
+        const commitSmallCloudRecord = async (params: {
+          fileId: string;
+          cardId: string;
+          driveFileName: string;
+          originalName: string;
+          mimeType: string;
+          originalSize: number;
+          compressedSize: number;
+          encryptedSize: number;
+          compressionAlgo: 'gzip' | 'none';
+          sha256: string;
+          inlineCiphertext: string;
+          encryptedThumb?: string;
+        }) => {
+          const writePromise = createVaultFileRecord({
+            fileId: params.fileId,
+            ownerUid,
+            ownerEmail,
+            cardId: params.cardId,
+            entryKind: 'file',
+            driveFileId: 'firestore_inline',
+            driveFileName: params.driveFileName,
+            driveFolderId: 'firestore_cloud',
+            originalName: params.originalName,
+            mimeType: params.mimeType,
+            category: inferCategory(params.originalName, params.mimeType),
+            originalSize: params.originalSize,
+            compressedSize: params.compressedSize,
+            encryptedSize: params.encryptedSize,
+            compressionAlgo: params.compressionAlgo,
+            encryptionAlgo: 'AES-256-GCM',
+            sha256: params.sha256,
+            storageProvider: 'firestore',
+            inlineCiphertext: params.inlineCiphertext,
+            encryptedThumb: params.encryptedThumb,
+          });
+          if (online) {
+            await writePromise;
+          } else {
+            await Promise.race([
+              writePromise,
+              new Promise<void>((resolve) => setTimeout(resolve, 350)),
+            ]);
+          }
+        };
 
         const processSingleItem = async (item: UploadTaskItem) => {
           const sourceFile = item.file;
@@ -248,12 +304,19 @@ export function usePersistentUploadManager({
 
             const stableFileId = item.resumeCheckpoint?.fileId || generateSafeId('vlt');
             const driveFileName = item.resumeCheckpoint?.driveFileName || `${stableFileId}.vlt`;
+            const encryptedThumb = await generateEncryptedMediaThumbnail(
+              sourceFile,
+              safeMimeType,
+              safeOriginalName,
+              passphrase
+            );
 
             // Large file path (> 16 MiB): stream chunked VLT2 encryption + Drive Resumable Upload + Checkpoint
             if (sourceFile.size > LARGE_STREAMING_THRESHOLD_BYTES) {
-              if (!online || !token) {
+              if (!online || !token || !folderId) {
                 throw new Error(
-                  'File di atas 16 MB memerlukan koneksi internet & sesi Google Drive aktif agar tidak memenuhi memori perangkat.'
+                  folderResolutionError ||
+                    'File di atas 16 MB memerlukan koneksi internet & sesi Google Drive aktif.'
                 );
               }
 
@@ -280,10 +343,10 @@ export function usePersistentUploadManager({
                 updateItem(item.localId, { resumeCheckpoint: cp }, true);
               };
 
-              const runStreaming = async (activeToken: string) =>
+              const runStreaming = async (activeToken: string, activeFolderId: string) =>
                 uploadStreamingVlt2ToDrive({
                   accessToken: activeToken,
-                  folderId,
+                  folderId: activeFolderId,
                   driveFileName,
                   file: sourceFile,
                   passphrase,
@@ -300,7 +363,7 @@ export function usePersistentUploadManager({
 
               let streamed;
               try {
-                streamed = await runStreaming(token);
+                streamed = await runStreaming(token, folderId);
               } catch (err) {
                 if (err instanceof DriveAuthExpiredError) {
                   const refreshed = await onRequestDriveAuth();
@@ -310,7 +373,7 @@ export function usePersistentUploadManager({
                     token,
                     folderId || cachedFolderId || undefined
                   );
-                  streamed = await runStreaming(token);
+                  streamed = await runStreaming(token, folderId);
                 } else {
                   throw err;
                 }
@@ -334,6 +397,8 @@ export function usePersistentUploadManager({
                 compressionAlgo: 'none',
                 encryptionAlgo: 'AES-256-GCM',
                 sha256: streamed.sha256,
+                storageProvider: 'drive',
+                encryptedThumb,
               });
 
               updateItem(item.localId, {
@@ -388,7 +453,43 @@ export function usePersistentUploadManager({
               await cacheEncryptedContainer(stableFileId, encryptedContainer);
             }
 
-            if (!online || !token) {
+            const inlineBase64 =
+              encryptedContainer.byteLength <= 560 * 1024
+                ? bytesToBase64(encryptedContainer)
+                : '';
+            const canStoreInFirestore =
+              Boolean(inlineBase64) &&
+              inlineBase64.length <= VAULT_LIMITS.maxInlineCiphertextLength;
+
+            // If offline or Drive token unavailable:
+            // 1. Small files (<= ~540 KB encrypted) save immediately to Brankas Cloud (Firestore)!
+            // 2. Medium files (<= 20 MB) save cleanly to local offline sync queue!
+            if (!online || !token || !folderId) {
+              if (canStoreInFirestore) {
+                updateItem(item.localId, {
+                  stage: 'unggah',
+                  progress: 75,
+                  encryptedSize: encryptedContainer.byteLength,
+                });
+                await commitSmallCloudRecord({
+                  fileId: stableFileId,
+                  cardId: resolvedCardId,
+                  driveFileName,
+                  originalName: safeOriginalName,
+                  mimeType: safeMimeType,
+                  originalSize,
+                  compressedSize,
+                  encryptedSize: encryptedContainer.byteLength,
+                  compressionAlgo: algo,
+                  sha256,
+                  inlineCiphertext: inlineBase64,
+                  encryptedThumb,
+                });
+                updateItem(item.localId, { stage: 'selesai', progress: 100, selected: false });
+                void removePersistedUploadTask(item.localId);
+                return;
+              }
+
               if (encryptedContainer.byteLength > MAX_OFFLINE_QUEUE_BYTES) {
                 throw new Error(
                   'Ukuran file melebihi batas antrean offline (20 MB). Hubungkan internet untuk mengunggah langsung.'
@@ -411,6 +512,7 @@ export function usePersistentUploadManager({
                 compressionAlgo: algo,
                 encryptionAlgo: 'AES-256-GCM',
                 sha256,
+                encryptedThumb,
                 encryptedBytes: encryptedContainer,
                 createdAtMs: Date.now(),
               });
@@ -431,7 +533,8 @@ export function usePersistentUploadManager({
               encryptedSize: encryptedContainer.byteLength,
             });
 
-            let uploaded;
+            let uploaded: { id: string; name: string; size: number } | null = null;
+            let driveUploadError: unknown = null;
             try {
               uploaded = await uploadEncryptedBlobToDrive(
                 token,
@@ -445,20 +548,86 @@ export function usePersistentUploadManager({
             } catch (err) {
               if (err instanceof DriveAuthExpiredError) {
                 const refreshed = await onRequestDriveAuth();
-                if (!refreshed) throw err;
-                token = refreshed;
-                uploaded = await uploadEncryptedBlobToDrive(
-                  token,
-                  folderId,
-                  driveFileName,
-                  encryptedContainer,
-                  (pct) => {
-                    updateItem(item.localId, { progress: 55 + Math.round(pct * 0.4) });
+                if (refreshed) {
+                  token = refreshed;
+                  try {
+                    uploaded = await uploadEncryptedBlobToDrive(
+                      token,
+                      folderId,
+                      driveFileName,
+                      encryptedContainer,
+                      (pct) => {
+                        updateItem(item.localId, { progress: 55 + Math.round(pct * 0.4) });
+                      }
+                    );
+                  } catch (retryErr) {
+                    driveUploadError = retryErr;
                   }
-                );
+                } else {
+                  driveUploadError = err;
+                }
               } else {
-                throw err;
+                driveUploadError = err;
               }
+            }
+
+            // If Drive upload failed for a small file, fall back seamlessly to Brankas Cloud (Firestore)!
+            if (!uploaded) {
+              if (canStoreInFirestore) {
+                await commitSmallCloudRecord({
+                  fileId: stableFileId,
+                  cardId: resolvedCardId,
+                  driveFileName,
+                  originalName: safeOriginalName,
+                  mimeType: safeMimeType,
+                  originalSize,
+                  compressedSize,
+                  encryptedSize: encryptedContainer.byteLength,
+                  compressionAlgo: algo,
+                  sha256,
+                  inlineCiphertext: inlineBase64,
+                  encryptedThumb,
+                });
+                updateItem(item.localId, { stage: 'selesai', progress: 100, selected: false });
+                void removePersistedUploadTask(item.localId);
+                return;
+              }
+
+              // For medium files (<= 20 MB) if network/session failed, queue offline safely instead of losing it
+              if (encryptedContainer.byteLength <= MAX_OFFLINE_QUEUE_BYTES) {
+                await enqueueOfflineUpload({
+                  fileId: stableFileId,
+                  ownerUid,
+                  ownerEmail,
+                  cardId: resolvedCardId,
+                  entryKind: 'file',
+                  driveFileName,
+                  originalName: safeOriginalName,
+                  mimeType: safeMimeType,
+                  category: inferCategory(safeOriginalName, safeMimeType),
+                  originalSize,
+                  compressedSize,
+                  encryptedSize: encryptedContainer.byteLength,
+                  compressionAlgo: algo,
+                  encryptionAlgo: 'AES-256-GCM',
+                  sha256,
+                  encryptedThumb,
+                  encryptedBytes: encryptedContainer,
+                  createdAtMs: Date.now(),
+                });
+                updateItem(item.localId, {
+                  stage: 'offline_queued',
+                  progress: 100,
+                  encryptedSize: encryptedContainer.byteLength,
+                  selected: false,
+                });
+                void removePersistedUploadTask(item.localId);
+                return;
+              }
+
+              throw driveUploadError instanceof Error
+                ? driveUploadError
+                : new Error('Gagal mengunggah ke Google Drive.');
             }
 
             await createVaultFileRecord({
@@ -479,6 +648,9 @@ export function usePersistentUploadManager({
               compressionAlgo: algo,
               encryptionAlgo: 'AES-256-GCM',
               sha256,
+              storageProvider: canStoreInFirestore ? 'both' : 'drive',
+              inlineCiphertext: canStoreInFirestore ? inlineBase64 : undefined,
+              encryptedThumb,
             });
 
             updateItem(item.localId, { stage: 'selesai', progress: 100, selected: false });
@@ -538,19 +710,23 @@ export function usePersistentUploadManager({
   );
 
   // Automatic background upload mode whenever active queue items are waiting & session is ready.
-  // Intentionally omits `isProcessing` from dependencies to prevent retry loops on error.
+  // Small files (<= 450 KiB) can auto-save straight to Brankas Cloud even without an active Drive token!
   useEffect(() => {
     if (
       !ownerUid ||
       hydratedOwnerUid !== ownerUid ||
       !autoUpload ||
       !passphrase ||
-      !accessToken ||
       isProcessingRef.current
     ) {
       return;
     }
-    const readyItems = queue.filter((q) => q.stage === 'antre' && q.selected);
+    const readyItems = queue.filter(
+      (q) =>
+        q.stage === 'antre' &&
+        q.selected &&
+        (Boolean(accessToken) || q.fileSize <= SMALL_CLOUD_THRESHOLD_BYTES)
+    );
     if (readyItems.length === 0) return;
 
     isProcessingRef.current = true;
@@ -559,7 +735,7 @@ export function usePersistentUploadManager({
 
     void executeUploadBatch(readyItems, accessToken)
       .catch((err) => {
-        setGlobalError(err instanceof Error ? err.message : 'Gagal mengunggah otomatis ke Drive.');
+        setGlobalError(err instanceof Error ? err.message : 'Gagal mengunggah otomatis.');
       })
       .finally(() => {
         isProcessingRef.current = false;
@@ -672,7 +848,7 @@ export function usePersistentUploadManager({
     try {
       const token = await onRequestDriveAuth();
       if (!token) {
-        setGlobalError('Izin akses Google Drive diperlukan untuk menyimpan file ke Drive.');
+        setGlobalError('Izin akses Google Drive diperlukan untuk file besar (> 450 KB) di Drive.');
       }
     } finally {
       setIsConnectingDrive(false);
@@ -696,7 +872,6 @@ export function usePersistentUploadManager({
     const targets = currentMarked.length > 0 ? currentMarked : currentSelectable;
     if (targets.length === 0) return;
 
-    // Reset failed targets back to 'antre' so UI & batch start cleanly
     setQueue((prev) =>
       prev.map((item) =>
         targets.some((t) => t.localId === item.localId) && item.stage === 'gagal'
@@ -711,12 +886,12 @@ export function usePersistentUploadManager({
     try {
       const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
       let token = accessToken;
-      if (isOnline && !token) {
+      const needsDriveForLarge = targets.some((t) => t.fileSize > SMALL_CLOUD_THRESHOLD_BYTES);
+
+      if (isOnline && !token && needsDriveForLarge) {
         token = await onRequestDriveAuth();
-        if (!token) {
-          setGlobalError('Izin akses Google Drive diperlukan untuk menyimpan file ke Drive.');
-          return;
-        }
+        // Even if Drive auth wasn't granted, continue executing batch so small files (<= 450 KB)
+        // save to Brankas Cloud (Firestore) and medium files (<= 20 MB) queue safely offline!
       }
 
       await executeUploadBatch(targets, token);

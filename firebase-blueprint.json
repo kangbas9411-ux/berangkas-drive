@@ -278,6 +278,23 @@
           "pattern": "^[a-f0-9]{64}$",
           "description": "SHA-256 digest of the original payload for lossless verification."
         },
+        "storageProvider": {
+          "type": "string",
+          "enum": ["drive", "firestore", "both"],
+          "description": "Cloud storage backend holding the encrypted payload (Google Drive, Firestore Brankas Cloud, or both)."
+        },
+        "inlineCiphertext": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 750000,
+          "description": "Optional Base64 AES-256-GCM encrypted container stored directly in Firestore Brankas Cloud for notes, URLs, HTML, and small files."
+        },
+        "encryptedThumb": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "description": "Optional Base64 AES-256-GCM encrypted thumbnail preview for photos and videos."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

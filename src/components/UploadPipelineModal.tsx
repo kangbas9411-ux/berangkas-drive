@@ -166,7 +166,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                     Hubungkan Drive ({ownerEmail})
                   </p>
                   <p className="text-[11px] text-slate-700 leading-snug">
-                    Klik Hubungkan Drive sekali saja agar akun ini diingat dan file masuk ke BrankasDrive Vault.
+                    File kecil (&le; 450 KB) otomatis masuk ke Brankas Cloud. Untuk video/file besar (&gt; 450 KB), hubungkan Google Drive cukup 1 kali.
                   </p>
                 </div>
               </div>
@@ -403,7 +403,7 @@ export const UploadPipelineModal: React.FC<UploadPipelineModalProps> = ({
                           {item.stage === 'selesai' && (
                             <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
                               <CheckCircle2 className="w-4 h-4" />
-                              Masuk Drive
+                              Tersimpan
                             </span>
                           )}
                           {item.stage === 'offline_queued' && (

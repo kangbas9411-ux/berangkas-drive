@@ -107,7 +107,8 @@ service cloud.firestore {
           'fileId', 'ownerUid', 'ownerEmail', 'cardId', 'entryKind',
           'driveFileId', 'driveFileName', 'driveFolderId', 'originalName',
           'mimeType', 'category', 'originalSize', 'compressedSize', 'encryptedSize',
-          'compressionAlgo', 'encryptionAlgo', 'sha256', 'createdAt', 'updatedAt'
+          'compressionAlgo', 'encryptionAlgo', 'sha256', 'storageProvider', 'inlineCiphertext',
+          'encryptedThumb', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.fileId)
         && isValidId(data.ownerUid)
@@ -126,6 +127,9 @@ service cloud.firestore {
         && data.compressionAlgo in ['gzip', 'none']
         && data.encryptionAlgo == 'AES-256-GCM'
         && data.sha256 is string && data.sha256.size() == 64 && data.sha256.matches('^[a-f0-9]{64}$')
+        && (!('storageProvider' in data) || data.storageProvider in ['drive', 'firestore', 'both'])
+        && (!('inlineCiphertext' in data) || (data.inlineCiphertext is string && data.inlineCiphertext.size() >= 1 && data.inlineCiphertext.size() <= 750000))
+        && (!('encryptedThumb' in data) || (data.encryptedThumb is string && data.encryptedThumb.size() >= 1 && data.encryptedThumb.size() <= 65536))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -290,7 +294,7 @@ service cloud.firestore {
         && isActiveAccess();
     }
 
-    // 4. Vault Files & Encrypted Items metadata collection
+    // 4. Vault Files & Encrypted Items metadata collection (Drive + Firestore Inline Cloud)
     match /vaultFiles/{fileId} {
       allow get: if isVerifiedEmail()
         && isValidId(fileId)
@@ -327,11 +331,35 @@ service cloud.firestore {
         && incoming().compressionAlgo == existing().compressionAlgo
         && incoming().encryptionAlgo == existing().encryptionAlgo
         && incoming().sha256 == existing().sha256
+        && (
+          (!('storageProvider' in incoming()) && !('storageProvider' in existing()))
+          || ('storageProvider' in incoming() && 'storageProvider' in existing() && incoming().storageProvider == existing().storageProvider)
+        )
+        && (
+          (!('inlineCiphertext' in incoming()) && !('inlineCiphertext' in existing()))
+          || ('inlineCiphertext' in incoming() && 'inlineCiphertext' in existing() && incoming().inlineCiphertext == existing().inlineCiphertext)
+        )
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && existing().ownerUid == request.auth.uid
         && isActiveAccess()
-        && incoming().diff(existing()).affectedKeys().hasOnly(['originalName', 'category', 'cardId', 'updatedAt']);
+        && (
+          (
+            (
+              (!('encryptedThumb' in incoming()) && !('encryptedThumb' in existing()))
+              || ('encryptedThumb' in incoming() && 'encryptedThumb' in existing() && incoming().encryptedThumb == existing().encryptedThumb)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly(['originalName', 'category', 'cardId', 'updatedAt'])
+          )
+          || (
+            !('encryptedThumb' in existing())
+            && 'encryptedThumb' in incoming()
+            && incoming().originalName == existing().originalName
+            && incoming().category == existing().category
+            && incoming().cardId == existing().cardId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['encryptedThumb', 'updatedAt'])
+          )
+        );
 
       allow delete: if isVerifiedEmail()
         && isValidId(fileId)

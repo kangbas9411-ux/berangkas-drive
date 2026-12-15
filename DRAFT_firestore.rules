@@ -52,7 +52,10 @@ service cloud.firestore {
     // Entity validators (strict keys, types, sizes, regex)
     function isValidMember(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'role', 'enabled', 'requestedAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'enabled', 'requestedAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'photoURL', 'role', 'enabled', 'requestedAt', 'updatedAt',
+          'driveConnected', 'driveConnectedAt', 'driveEmail', 'lastLoginAt', 'loginAttempts'
+        ])
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
@@ -60,7 +63,12 @@ service cloud.firestore {
         && data.role in ['owner', 'member']
         && data.enabled is bool
         && data.requestedAt is timestamp
-        && data.updatedAt is timestamp;
+        && data.updatedAt is timestamp
+        && (!('driveConnected' in data) || data.driveConnected is bool)
+        && (!('driveConnectedAt' in data) || data.driveConnectedAt is timestamp)
+        && (!('driveEmail' in data) || (data.driveEmail is string && data.driveEmail.size() <= 254))
+        && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp)
+        && (!('loginAttempts' in data) || (data.loginAttempts is int && data.loginAttempts >= 1 && data.loginAttempts <= 1000000));
     }
 
     function isValidMemberInvite(data) {
@@ -75,22 +83,38 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidVaultCard(data) {
+      return data.keys().hasAll(['cardId', 'ownerUid', 'name', 'description', 'icon', 'color', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['cardId', 'ownerUid', 'name', 'description', 'icon', 'color', 'createdAt', 'updatedAt'])
+        && isValidId(data.cardId)
+        && isValidId(data.ownerUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.description is string && data.description.size() <= 160
+        && data.icon in ['folder', 'briefcase', 'heart', 'shield', 'code', 'file', 'bookmark', 'key']
+        && data.color in ['blue', 'emerald', 'amber', 'rose', 'cyan', 'slate']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidVaultFile(data) {
       return data.keys().hasAll([
-          'fileId', 'ownerUid', 'ownerEmail', 'driveFileId', 'driveFileName',
-          'driveFolderId', 'originalName', 'mimeType', 'category',
-          'originalSize', 'compressedSize', 'encryptedSize',
+          'fileId', 'ownerUid', 'ownerEmail', 'cardId', 'entryKind',
+          'driveFileId', 'driveFileName', 'driveFolderId', 'originalName',
+          'mimeType', 'category', 'originalSize', 'compressedSize', 'encryptedSize',
           'compressionAlgo', 'encryptionAlgo', 'sha256', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'fileId', 'ownerUid', 'ownerEmail', 'driveFileId', 'driveFileName',
-          'driveFolderId', 'originalName', 'mimeType', 'category',
-          'originalSize', 'compressedSize', 'encryptedSize',
-          'compressionAlgo', 'encryptionAlgo', 'sha256', 'createdAt', 'updatedAt'
+          'fileId', 'ownerUid', 'ownerEmail', 'cardId', 'entryKind',
+          'driveFileId', 'driveFileName', 'driveFolderId', 'originalName',
+          'mimeType', 'category', 'originalSize', 'compressedSize', 'encryptedSize',
+          'compressionAlgo', 'encryptionAlgo', 'sha256', 'storageProvider', 'inlineCiphertext',
+          'encryptedThumb', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.fileId)
         && isValidId(data.ownerUid)
         && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 254
+        && isValidId(data.cardId)
+        && data.entryKind in ['file', 'url', 'html', 'note']
         && data.driveFileId is string && data.driveFileId.size() >= 1 && data.driveFileId.size() <= 256
         && data.driveFileName is string && data.driveFileName.size() >= 1 && data.driveFileName.size() <= 256
         && data.driveFolderId is string && data.driveFolderId.size() >= 1 && data.driveFolderId.size() <= 256
@@ -103,6 +127,9 @@ service cloud.firestore {
         && data.compressionAlgo in ['gzip', 'none']
         && data.encryptionAlgo == 'AES-256-GCM'
         && data.sha256 is string && data.sha256.size() == 64 && data.sha256.matches('^[a-f0-9]{64}$')
+        && (!('storageProvider' in data) || data.storageProvider in ['drive', 'firestore', 'both'])
+        && (!('inlineCiphertext' in data) || (data.inlineCiphertext is string && data.inlineCiphertext.size() >= 1 && data.inlineCiphertext.size() <= 750000))
+        && (!('encryptedThumb' in data) || (data.encryptedThumb is string && data.encryptedThumb.size() >= 1 && data.encryptedThumb.size() <= 65536))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -146,7 +173,7 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // 1. Members collection (Owner ON/OFF control + isolated self-profile)
+    // 1. Members collection (Admin ON/OFF control + isolated self-profile)
     match /members/{memberId} {
       allow get: if isOwner() || (isVerifiedEmail() && isValidId(memberId) && memberId == request.auth.uid);
       allow list: if isOwner();
@@ -159,6 +186,9 @@ service cloud.firestore {
         && incoming().email == userEmail()
         && incoming().requestedAt == request.time
         && incoming().updatedAt == request.time
+        && (!('lastLoginAt' in incoming()) || incoming().lastLoginAt == request.time)
+        && (!('driveConnectedAt' in incoming()) || incoming().driveConnectedAt == request.time)
+        && (!('loginAttempts' in incoming()) || incoming().loginAttempts == 1)
         && (
           (isOwner() && incoming().role == 'owner' && incoming().enabled == true)
           || (
@@ -166,10 +196,8 @@ service cloud.firestore {
               incoming().enabled == false
               || (
                 incoming().enabled == true
-                && (
-                  !exists(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email)))
-                  || get(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email))).data.enabled == true
-                )
+                && exists(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email)))
+                && get(/databases/$(database)/documents/memberInvites/$(emailKey(request.auth.token.email))).data.enabled == true
               )
             )
           )
@@ -182,20 +210,29 @@ service cloud.firestore {
         && incoming().email == existing().email
         && incoming().requestedAt == existing().requestedAt
         && incoming().updatedAt == request.time
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['lastLoginAt']) || incoming().lastLoginAt == request.time)
+        && (!incoming().diff(existing()).affectedKeys().hasAny(['driveConnectedAt']) || incoming().driveConnectedAt == request.time)
+        && (!('driveConnected' in existing()) || existing().driveConnected == false || incoming().driveConnected == true)
         && (
-          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'role', 'displayName', 'photoURL', 'updatedAt']))
+          (isOwner() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'enabled', 'role', 'displayName', 'photoURL',
+            'driveConnected', 'driveConnectedAt', 'driveEmail', 'lastLoginAt', 'loginAttempts', 'updatedAt'
+          ]))
           || (
             memberId == request.auth.uid
             && incoming().role == existing().role
             && incoming().enabled == existing().enabled
-            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL',
+              'driveConnected', 'driveConnectedAt', 'driveEmail', 'lastLoginAt', 'loginAttempts', 'updatedAt'
+            ])
           )
         );
 
       allow delete: if isOwner() && isValidId(memberId) && memberId != request.auth.uid;
     }
 
-    // 2. Member Invites collection (Pre-approved or pre-disabled emails by Owner)
+    // 2. Member Invites collection (Pre-approved or pre-disabled emails by Admin)
     match /memberInvites/{inviteId} {
       allow get: if isOwner() || (isVerifiedEmail() && isValidId(inviteId) && inviteId == emailKey(request.auth.token.email));
       allow list: if isOwner();
@@ -221,7 +258,43 @@ service cloud.firestore {
       allow delete: if isOwner() && isValidId(inviteId);
     }
 
-    // 3. Vault Files metadata collection
+    // 3. Custom Vault Cards collection
+    match /vaultCards/{cardId} {
+      allow get: if isVerifiedEmail()
+        && isValidId(cardId)
+        && existing().ownerUid == request.auth.uid
+        && isActiveAccess();
+
+      allow list: if isVerifiedEmail()
+        && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedEmail()
+        && isValidId(cardId)
+        && isValidVaultCard(incoming())
+        && incoming().cardId == cardId
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isActiveAccess();
+
+      allow update: if isVerifiedEmail()
+        && isValidId(cardId)
+        && isValidVaultCard(incoming())
+        && incoming().cardId == existing().cardId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().ownerUid == request.auth.uid
+        && isActiveAccess()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'icon', 'color', 'updatedAt']);
+
+      allow delete: if isVerifiedEmail()
+        && isValidId(cardId)
+        && existing().ownerUid == request.auth.uid
+        && isActiveAccess();
+    }
+
+    // 4. Vault Files & Encrypted Items metadata collection (Drive + Firestore Inline Cloud)
     match /vaultFiles/{fileId} {
       allow get: if isVerifiedEmail()
         && isValidId(fileId)
@@ -247,6 +320,7 @@ service cloud.firestore {
         && incoming().fileId == existing().fileId
         && incoming().ownerUid == existing().ownerUid
         && incoming().ownerEmail == existing().ownerEmail
+        && incoming().entryKind == existing().entryKind
         && incoming().driveFileId == existing().driveFileId
         && incoming().driveFileName == existing().driveFileName
         && incoming().driveFolderId == existing().driveFolderId
@@ -257,11 +331,35 @@ service cloud.firestore {
         && incoming().compressionAlgo == existing().compressionAlgo
         && incoming().encryptionAlgo == existing().encryptionAlgo
         && incoming().sha256 == existing().sha256
+        && (
+          (!('storageProvider' in incoming()) && !('storageProvider' in existing()))
+          || ('storageProvider' in incoming() && 'storageProvider' in existing() && incoming().storageProvider == existing().storageProvider)
+        )
+        && (
+          (!('inlineCiphertext' in incoming()) && !('inlineCiphertext' in existing()))
+          || ('inlineCiphertext' in incoming() && 'inlineCiphertext' in existing() && incoming().inlineCiphertext == existing().inlineCiphertext)
+        )
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && existing().ownerUid == request.auth.uid
         && isActiveAccess()
-        && incoming().diff(existing()).affectedKeys().hasOnly(['originalName', 'category', 'updatedAt']);
+        && (
+          (
+            (
+              (!('encryptedThumb' in incoming()) && !('encryptedThumb' in existing()))
+              || ('encryptedThumb' in incoming() && 'encryptedThumb' in existing() && incoming().encryptedThumb == existing().encryptedThumb)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly(['originalName', 'category', 'cardId', 'updatedAt'])
+          )
+          || (
+            !('encryptedThumb' in existing())
+            && 'encryptedThumb' in incoming()
+            && incoming().originalName == existing().originalName
+            && incoming().category == existing().category
+            && incoming().cardId == existing().cardId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['encryptedThumb', 'updatedAt'])
+          )
+        );
 
       allow delete: if isVerifiedEmail()
         && isValidId(fileId)
@@ -269,7 +367,7 @@ service cloud.firestore {
         && isActiveAccess();
     }
 
-    // 4. Per-user Vault Config (passphrase verifier canary & Drive folder ID)
+    // 5. Per-user Vault Config (passphrase verifier canary & Drive folder ID)
     match /vaultConfig/{configUid} {
       allow get: if isVerifiedEmail()
         && isValidId(configUid)
@@ -304,7 +402,7 @@ service cloud.firestore {
         && isActiveAccess();
     }
 
-    // 5. Public App Display & Layout Settings
+    // 6. Public App Display & Layout Settings (Admin-editable, read-only for visitors)
     match /appSettings/{settingId} {
       allow get: if isValidId(settingId) && settingId == 'public';
       allow list: if isOwner();
