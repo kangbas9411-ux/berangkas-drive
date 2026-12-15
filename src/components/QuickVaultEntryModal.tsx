@@ -266,7 +266,7 @@ export const QuickVaultEntryModal: React.FC<QuickVaultEntryModalProps> = ({
     >
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-[360px] sm:max-w-md max-h-[88vh] flex flex-col vault-popup-green rounded-2xl shadow-2xl overflow-hidden"
+        className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-md max-h-[88dvh] flex flex-col vault-popup-green rounded-2xl shadow-2xl overflow-hidden"
       >
         <div className="px-4 py-3 border-b vault-popup-green-bar flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">

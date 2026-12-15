@@ -48,7 +48,7 @@ export const DecryptedContentModal: React.FC<DecryptedContentModalProps> = ({
       role="dialog"
       aria-modal="true"
     >
-      <div className="w-full max-w-[360px] sm:max-w-lg vault-popup-green rounded-2xl shadow-2xl flex flex-col max-h-[88vh] overflow-hidden">
+      <div className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-lg vault-popup-green rounded-2xl shadow-2xl flex flex-col max-h-[88dvh] overflow-hidden">
         <div className="px-4 sm:px-5 py-3.5 border-b vault-popup-green-bar flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 truncate">

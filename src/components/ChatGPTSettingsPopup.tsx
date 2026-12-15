@@ -78,7 +78,7 @@ export const ChatGPTSettingsPopup: React.FC<ChatGPTSettingsPopupProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[340px] sm:max-w-sm max-h-[88vh] flex flex-col vault-popup-green rounded-2xl shadow-2xl overflow-hidden"
+        className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-sm max-h-[88dvh] flex flex-col vault-popup-green rounded-2xl shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Profile / Header (ChatGPT style) */}

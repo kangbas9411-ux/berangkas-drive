@@ -17,9 +17,9 @@ export const PendingAccessView: React.FC<PendingAccessViewProps> = ({
   const [registerOpen, setRegisterOpen] = useState(false);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#090D16] flex flex-col">
+    <div className="min-h-dvh w-full max-w-full overflow-x-clip bg-slate-50 dark:bg-[#090D16] flex flex-col">
       <header className="vault-topbar-glass sticky top-0 z-30">
-        <div className="max-w-5xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 min-h-14 sm:min-h-16 flex items-center justify-between gap-4">
           <span className="text-lg font-bold tracking-tight text-white font-display whitespace-nowrap shrink-0">
             BrankasDrive
           </span>

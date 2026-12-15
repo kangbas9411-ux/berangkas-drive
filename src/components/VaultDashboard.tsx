@@ -111,6 +111,7 @@ type ActiveSection = 'vault' | 'members' | 'admin_settings' | 'security';
 
 interface VaultDashboardProps {
   isGuest?: boolean;
+  isAccessActive?: boolean;
   userEmail: string;
   userName: string;
   userUid: string;
@@ -154,6 +155,7 @@ interface VaultDashboardProps {
 
 export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   isGuest = false,
+  isAccessActive = true,
   userEmail,
   userName,
   userUid,
@@ -188,6 +190,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   initialQrisOpen = false,
   onDismissStartupQris,
 }) => {
+  const isPendingActivation = !isGuest && !isAccessActive;
+  const isFeatureLocked = isGuest || !isAccessActive;
   const [section, setSection] = useState<ActiveSection>('vault');
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [layoutMode, setLayoutMode] = useState<'grid' | 'list'>(appSettings.defaultCardLayout);
@@ -740,7 +744,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   }, []);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || isGuest) return;
+    if (typeof window === 'undefined' || isFeatureLocked) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -754,7 +758,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isGuest, globalSearchOpen, openGlobalSearch]);
+  }, [isFeatureLocked, globalSearchOpen, openGlobalSearch]);
 
   const stats = useMemo(() => {
     let originalTotal = 0;
@@ -1256,8 +1260,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     file.mimeType === 'text/html' ||
     file.mimeType === 'text/plain';
 
-  const handleGuestInterceptCapture = (e: React.SyntheticEvent<HTMLDivElement>) => {
-    if (!isGuest || qrisModalOpen || forgotModalOpen || loginModalOpen) return;
+  const handleFeatureInterceptCapture = (e: React.SyntheticEvent<HTMLDivElement>) => {
+    if (!isFeatureLocked || qrisModalOpen || forgotModalOpen || loginModalOpen) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('[data-guest-allow="true"]') || target?.closest('[data-guest-modal="true"]')) {
       return;
@@ -1276,9 +1280,9 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 
   return (
     <div
-      onClickCapture={handleGuestInterceptCapture}
-      onFocusCapture={handleGuestInterceptCapture}
-      className="min-h-screen bg-slate-50 dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex"
+      onClickCapture={handleFeatureInterceptCapture}
+      onFocusCapture={handleFeatureInterceptCapture}
+      className="min-h-dvh w-full max-w-full overflow-x-clip bg-slate-50 dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex"
     >
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col bg-white dark:bg-[#0E1420] border-r border-slate-200 dark:border-slate-800/80 shrink-0">
@@ -1365,13 +1369,26 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
               {userEmail}
             </p>
-            <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mt-1">
-              {isOwner ? 'Admin Aplikasi' : 'Anggota Aktif'}
+            <p
+              className={`text-[11px] font-medium mt-1 ${
+                isOwner || isAccessActive
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {isOwner
+                ? 'Admin Aplikasi'
+                : isAccessActive
+                ? 'Anggota Aktif'
+                : isGuest
+                ? 'Tamu (Belum Masuk)'
+                : 'Menunggu Aktivasi (OFF)'}
             </p>
           </div>
 
           <button
             type="button"
+            data-guest-allow={isPendingActivation ? 'true' : undefined}
             onClick={onLogout}
             className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
@@ -1388,7 +1405,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             className="fixed inset-0 bg-slate-950/60"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative w-64 max-w-[80vw] bg-white dark:bg-[#0E1420] h-full border-r border-slate-200 dark:border-slate-800 flex flex-col z-10">
+          <aside className="relative w-64 max-w-[80vw] bg-white dark:bg-[#0E1420] h-full border-r border-slate-200 dark:border-slate-800 flex flex-col z-10 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
             <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
               <span className="font-display text-lg font-bold text-slate-900 dark:text-white truncate">
                 {appSettings.brandTitle}
@@ -1424,16 +1441,34 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                   </button>
                 ))}
             </nav>
-            <div className="p-4 border-t border-slate-200 dark:border-slate-800">
-              <p className="text-xs font-medium text-slate-900 dark:text-white truncate">{userName}</p>
-              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mb-1">
-                {userEmail}
-              </p>
-              <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mb-3">
-                {isOwner ? 'Admin Aplikasi' : 'Anggota Aktif'}
-              </p>
+            <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+              <div>
+                <p className="text-xs font-medium text-slate-900 dark:text-white truncate">{userName}</p>
+                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mb-1">
+                  {userEmail}
+                </p>
+                <p
+                  className={`text-[11px] ${
+                    isOwner || isAccessActive
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {isOwner
+                    ? 'Admin Aplikasi'
+                    : isAccessActive
+                    ? 'Anggota Aktif'
+                    : isGuest
+                    ? 'Tamu (Belum Masuk)'
+                    : 'Menunggu Aktivasi (OFF)'}
+                </p>
+              </div>
+              <div data-guest-allow="true">
+                <PWAInstallButton variant="menu" />
+              </div>
               <button
                 type="button"
+                data-guest-allow={isPendingActivation ? 'true' : undefined}
                 onClick={onLogout}
                 className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-xl cursor-pointer"
               >
@@ -1446,29 +1481,29 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 max-w-full">
         {/* Top Bar with Colorful Translucent Glass + Grid Toggle + ChatGPT-style Settings Popup Button */}
-        <header className="h-16 vault-topbar-glass px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="min-h-14 sm:min-h-16 vault-topbar-glass px-2.5 sm:px-6 flex items-center justify-between gap-1.5 sm:gap-4 sticky top-0 z-30 w-full max-w-full">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Buka navigasi"
-              className="lg:hidden p-2 rounded-xl text-white bg-white/15 border border-white/30 hover:bg-white/25 cursor-pointer"
+              className="lg:hidden p-1.5 sm:p-2 rounded-xl text-white bg-white/15 border border-white/30 hover:bg-white/25 cursor-pointer shrink-0"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-4 h-4 sm:w-5 sm:h-5" />
             </button>
 
-            <div className="flex items-center gap-2 text-sm text-white/85 truncate">
+            <div className="flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm text-white/85 min-w-0 truncate">
               <button
                 type="button"
                 onClick={goHome}
-                className="font-bold text-white hover:text-emerald-100 cursor-pointer whitespace-nowrap"
+                className="font-bold text-white hover:text-emerald-100 cursor-pointer truncate"
               >
                 {appSettings.brandTitle}
               </button>
-              <span aria-hidden="true">/</span>
-              <span className="truncate font-medium text-white">
+              <span className="hidden sm:inline shrink-0" aria-hidden="true">/</span>
+              <span className="hidden sm:inline truncate font-medium text-white">
                 {section === 'vault'
                   ? activeCard
                     ? activeCard.name
@@ -1482,7 +1517,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             {/* Global Search Trigger Button (searches across all folders) */}
             <button
               type="button"
@@ -1512,7 +1547,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                     : 'Ubah ke tampilan grid ikon'
                 }
                 aria-label="Ubah tata letak grid atau daftar"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-white/15 border border-white/35 rounded-xl hover:bg-white/25 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 p-2 sm:px-3 sm:py-2 text-xs font-semibold text-white bg-white/15 border border-white/35 rounded-xl hover:bg-white/25 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 {(activeCard ? folderViewMode : layoutMode) === 'grid' ? (
                   <>
@@ -1534,13 +1569,13 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
               onClick={() => setSettingsPopupOpen(true)}
               title="Pengaturan Aplikasi"
               aria-label="Buka popup pengaturan"
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-white/15 border border-white/35 rounded-xl hover:bg-white/25 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 p-2 sm:px-3 sm:py-2 text-xs font-semibold text-white bg-white/15 border border-white/35 rounded-xl hover:bg-white/25 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <MoreHorizontal className="w-4 h-4" />
               <SlidersHorizontal className="w-3.5 h-3.5 hidden sm:inline" />
             </button>
 
-            {/* Compact 1-click Google sign-in modal trigger for guests/admins, or Drive authorization for logged-in users */}
+            {/* Auth / Pending-Logout / Drive Authorization Button */}
             {isGuest && onRequestGoogleSignIn ? (
               <button
                 type="button"
@@ -1551,11 +1586,23 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                   setLoginModalOpen(true);
                 }}
                 disabled={isSigningIn}
-                title="Masuk dengan akun Google terdaftar atau Admin"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-900 bg-white border border-white/60 rounded-xl hover:bg-emerald-50 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                title="Masuk dengan akun Google"
+                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-slate-900 bg-white border border-white/60 rounded-xl hover:bg-emerald-50 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
               >
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
-                <span>{isSigningIn ? 'Masuk...' : 'Masuk Akun'}</span>
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                <span className="sm:hidden">{isSigningIn ? '...' : 'Masuk'}</span>
+                <span className="hidden sm:inline">{isSigningIn ? 'Masuk...' : 'Masuk Akun'}</span>
+              </button>
+            ) : isPendingActivation ? (
+              <button
+                type="button"
+                data-guest-allow="true"
+                onClick={onLogout}
+                title={`Masuk sebagai ${userEmail} (Menunggu Aktivasi Admin). Klik untuk keluar atau ganti akun.`}
+                className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-amber-950 bg-amber-300 border border-amber-500 rounded-xl hover:bg-amber-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>Keluar</span>
               </button>
             ) : (
               !accessToken &&
@@ -1564,9 +1611,9 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                   type="button"
                   onClick={() => void onRefreshDriveAuth()}
                   title="Hubungkan izin Google Drive sekali untuk unggah otomatis dan unduh file"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-900 bg-amber-300 border-2 border-amber-600 rounded-xl hover:bg-amber-200 transition-colors cursor-pointer whitespace-nowrap shrink-0 vault-3d-preserve"
+                  className="inline-flex items-center gap-1 px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] sm:text-xs font-bold text-slate-900 bg-amber-300 border-2 border-amber-600 rounded-xl hover:bg-amber-200 transition-colors cursor-pointer whitespace-nowrap shrink-0 vault-3d-preserve"
                 >
-                  <HardDrive className="w-3.5 h-3.5" />
+                  <HardDrive className="w-3.5 h-3.5 shrink-0" />
                   <span className="md:hidden">Drive</span>
                   <span className="hidden md:inline">Hubungkan Drive</span>
                 </button>
@@ -1582,24 +1629,25 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                   setUploadOpen(true);
                 }
               }}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl vault-btn-save transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-sm font-semibold rounded-xl vault-btn-save transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Upload className="w-4 h-4" />
+              <Upload className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               <span className="hidden sm:inline">Unggah File</span>
               <span className="sm:hidden">Unggah</span>
             </button>
 
-            <div data-guest-allow="true" className="shrink-0">
+            <div data-guest-allow="true" className="hidden sm:block shrink-0">
               <PWAInstallButton variant="topbar" />
             </div>
 
             {/* Small Coffee-Icon QRIS Button at far right of top bar */}
             <button
               type="button"
+              data-guest-allow="true"
               onClick={() => setQrisModalOpen(true)}
               title="Uang Kopi · Tampilkan QRIS"
               aria-label="Tampilkan QRIS Uang Kopi"
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-bold text-amber-100 bg-amber-500/20 border border-amber-300/45 rounded-xl hover:bg-amber-500/35 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 p-2 sm:px-3 sm:py-2 text-xs font-bold text-amber-100 bg-amber-500/20 border border-amber-300/45 rounded-xl hover:bg-amber-500/35 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Coffee className="w-4 h-4 text-amber-300" />
               <span className="hidden sm:inline">QRIS</span>
@@ -1609,8 +1657,8 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 
         {/* Distinct Top Admin Command Bar (Visible ONLY to kangbas9411@gmail.com & tomyabdy@gmail.com) */}
         {isOwner && (
-          <div className="bg-emerald-950/95 dark:bg-emerald-950/90 border-b border-emerald-500/40 px-4 sm:px-6 py-2.5 text-white">
-            <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="bg-emerald-950/95 dark:bg-emerald-950/90 border-b border-emerald-500/40 px-3 sm:px-6 py-2.5 text-white w-full max-w-full">
+            <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs min-w-0">
                 <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span className="font-bold tracking-wide uppercase text-emerald-300 shrink-0">
@@ -1621,32 +1669,32 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
                   onClick={goHome}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                     section === 'vault'
                       ? 'bg-emerald-500 text-slate-950 border-emerald-300'
                       : 'bg-white/10 text-white border-white/20 hover:bg-white/20'
                   }`}
                 >
-                  <FolderLock className="w-3.5 h-3.5" />
+                  <FolderLock className="w-3.5 h-3.5 shrink-0" />
                   <span>Berangkas</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => openSection('members')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                     section === 'members'
                       ? 'bg-emerald-500 text-slate-950 border-emerald-300'
                       : 'bg-white/10 text-white border-white/20 hover:bg-white/20'
                   }`}
                 >
-                  <Users className="w-3.5 h-3.5" />
+                  <Users className="w-3.5 h-3.5 shrink-0" />
                   <span>
-                    Anggota Masuk ({members.length}
+                    Anggota ({members.length}
                     {pendingMembersCount > 0 ? ` · ${pendingMembersCount} OFF` : ''})
                   </span>
                 </button>
@@ -1654,14 +1702,15 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => openSection('admin_settings')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                     section === 'admin_settings'
                       ? 'bg-emerald-500 text-slate-950 border-emerald-300'
                       : 'bg-white/10 text-white border-white/20 hover:bg-white/20'
                   }`}
                 >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>Pengaturan Tampilan &amp; Tata Letak</span>
+                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                  <span className="sm:hidden">Tampilan</span>
+                  <span className="hidden sm:inline">Pengaturan Tampilan &amp; Tata Letak</span>
                 </button>
               </div>
             </div>
@@ -1669,13 +1718,48 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
         )}
 
         {/* Body */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
-          {/* Inline Passphrase Setup / Unlock Banner (signed-in users only) */}
-          {!isGuest && configLoaded && !passphrase && (
-            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-start gap-3">
+        <main className="flex-1 p-3 sm:p-6 lg:p-8 pb-[max(1.5rem,env(safe-area-inset-bottom))] max-w-7xl w-full min-w-0 mx-auto space-y-4 sm:space-y-6">
+          {/* Signed-in Pending Activation Notice Strip (QRIS + Switch Account allowed; all vault features gated behind QRIS) */}
+          {isPendingActivation && (
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border-2 border-amber-400/75 dark:border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <Lock className="w-4 h-4 text-amber-700 dark:text-amber-400 mt-0.5 shrink-0" />
+                <div className="text-xs text-slate-800 dark:text-slate-200 min-w-0">
+                  <p className="font-bold text-slate-900 dark:text-white break-words">
+                    Akun Masuk: <span className="font-mono">{userEmail}</span> · Status: OFF (Belum Aktif)
+                  </p>
+                  <p className="text-slate-700 dark:text-slate-300 mt-0.5 leading-relaxed">
+                    Akun Google Anda sudah tercatat. Fitur brankas terkunci sampai admin mengaktifkan akses Anda. Silakan lakukan pembayaran QRIS atau klik menu mana saja untuk membuka QRIS.
+                  </p>
+                </div>
+              </div>
+              <div data-guest-allow="true" className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setQrisModalOpen(true)}
+                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl vault-btn-save cursor-pointer whitespace-nowrap"
+                >
+                  <Coffee className="w-3.5 h-3.5" />
+                  <span>QRIS &amp; Kirim Bukti</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl vault-btn-secondary cursor-pointer whitespace-nowrap"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Ganti Akun</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Inline Passphrase Setup / Unlock Banner (active signed-in users only) */}
+          {!isFeatureLocked && configLoaded && !passphrase && (
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 sm:gap-3 min-w-0">
                 <KeyRound className="w-4 h-4 text-blue-600 dark:text-blue-400 mt-0.5 shrink-0" />
-                <div className="text-xs text-slate-700 dark:text-slate-300">
+                <div className="text-xs text-slate-700 dark:text-slate-300 min-w-0">
                   <p className="font-semibold text-slate-900 dark:text-white">
                     {vaultConfig
                       ? 'Brankas Enkripsi Masih Terkunci'
@@ -1691,7 +1775,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setPassModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl vault-btn-save transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl vault-btn-save transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Lock className="w-3.5 h-3.5" />
                 {vaultConfig ? 'Buka Kunci Brankas' : 'Atur Kata Sandi Brankas'}
@@ -1699,12 +1783,12 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
             </div>
           )}
 
-          {/* Inline Google Drive Connection Banner (shown only if Drive has never been linked for this account) */}
-          {!isGuest && !accessToken && !driveRemembered && (
-            <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border-2 border-emerald-500/45 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-start gap-3">
+          {/* Inline Google Drive Connection Banner (shown only for active users if Drive has never been linked) */}
+          {!isFeatureLocked && !accessToken && !driveRemembered && (
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border-2 border-emerald-500/45 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 sm:gap-3 min-w-0">
                 <HardDrive className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0" />
-                <div className="text-xs text-slate-700 dark:text-slate-300">
+                <div className="text-xs text-slate-700 dark:text-slate-300 min-w-0">
                   <p className="font-semibold text-slate-900 dark:text-white">
                     Hubungkan Google Drive (Cukup 1 Kali)
                   </p>
@@ -1716,7 +1800,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => void onRefreshDriveAuth()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl vault-btn-save transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl vault-btn-save transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <HardDrive className="w-3.5 h-3.5" />
                 Hubungkan Google Drive
@@ -1725,7 +1809,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
           )}
 
           {/* External Error Notice (calm non-technical feedback) */}
-          {!isGuest && externalError && (
+          {!isFeatureLocked && externalError && (
             <div className="p-4 rounded-2xl border bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-950 dark:text-amber-200 flex items-start justify-between gap-4 text-sm">
               <div className="flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 mt-0.5 shrink-0" />
@@ -1771,41 +1855,41 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
           )}
 
           {section === 'vault' && (
-            <div className="space-y-7">
+            <div className="space-y-5 sm:space-y-7 min-w-0">
               {/* Top Stats Strip - 3D Solid Rendered Blocks */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 vault-3d-preserve">
-                <div className="bg-[#1D4ED8] text-white border border-blue-400/40 rounded-2xl p-5 shadow-[0_7px_0_#1E3A8A,0_14px_24px_-6px_rgba(29,78,216,0.38)]">
-                  <p className="text-xs font-medium text-blue-100">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 vault-3d-preserve">
+                <div className="bg-[#1D4ED8] text-white border border-blue-400/40 rounded-2xl p-3.5 sm:p-5 min-w-0 shadow-[0_6px_0_#1E3A8A,0_12px_20px_-6px_rgba(29,78,216,0.38)] sm:shadow-[0_7px_0_#1E3A8A,0_14px_24px_-6px_rgba(29,78,216,0.38)]">
+                  <p className="text-[11px] sm:text-xs font-medium text-blue-100 truncate">
                     Total Item Brankas
                   </p>
-                  <p className="font-display text-2xl font-bold text-white tabular-nums mt-1.5">
+                  <p className="font-display text-xl sm:text-2xl font-bold text-white tabular-nums mt-1 sm:mt-1.5 truncate">
                     {stats.count}
                   </p>
-                  <p className="text-xs text-blue-100/85 mt-1">
+                  <p className="text-[11px] sm:text-xs text-blue-100/85 mt-0.5 sm:mt-1 truncate">
                     {allMenuCards.length} kartu aktif
                   </p>
                 </div>
 
-                <div className="bg-[#334155] text-white border border-slate-400/30 rounded-2xl p-5 shadow-[0_7px_0_#0F172A,0_14px_24px_-6px_rgba(15,23,42,0.35)]">
-                  <p className="text-xs font-medium text-slate-200">
+                <div className="bg-[#334155] text-white border border-slate-400/30 rounded-2xl p-3.5 sm:p-5 min-w-0 shadow-[0_6px_0_#0F172A,0_12px_20px_-6px_rgba(15,23,42,0.35)] sm:shadow-[0_7px_0_#0F172A,0_14px_24px_-6px_rgba(15,23,42,0.35)]">
+                  <p className="text-[11px] sm:text-xs font-medium text-slate-200 truncate">
                     Ukuran Data Asli
                   </p>
-                  <p className="font-display text-2xl font-bold text-white font-mono tabular-nums mt-1.5">
+                  <p className="font-display text-xl sm:text-2xl font-bold text-white font-mono tabular-nums mt-1 sm:mt-1.5 truncate">
                     {formatBytes(stats.originalTotal)}
                   </p>
-                  <p className="text-xs text-slate-300 mt-1">
+                  <p className="text-[11px] sm:text-xs text-slate-300 mt-0.5 sm:mt-1 truncate">
                     Sebelum kompresi
                   </p>
                 </div>
 
-                <div className="bg-[#0E7490] text-white border border-cyan-300/35 rounded-2xl p-5 shadow-[0_7px_0_#164E63,0_14px_24px_-6px_rgba(14,116,144,0.38)]">
-                  <p className="text-xs font-medium text-cyan-100">
-                    Terpakai di Google Drive
+                <div className="bg-[#0E7490] text-white border border-cyan-300/35 rounded-2xl p-3.5 sm:p-5 min-w-0 shadow-[0_6px_0_#164E63,0_12px_20px_-6px_rgba(14,116,144,0.38)] sm:shadow-[0_7px_0_#164E63,0_14px_24px_-6px_rgba(14,116,144,0.38)]">
+                  <p className="text-[11px] sm:text-xs font-medium text-cyan-100 truncate">
+                    Terpakai di Drive
                   </p>
-                  <p className="font-display text-2xl font-bold text-white font-mono tabular-nums mt-1.5">
+                  <p className="font-display text-xl sm:text-2xl font-bold text-white font-mono tabular-nums mt-1 sm:mt-1.5 truncate">
                     {formatBytes(stats.storedTotal)}
                   </p>
-                  <p className="text-xs text-cyan-100/85 mt-1 truncate">
+                  <p className="text-[11px] sm:text-xs text-cyan-100/85 mt-0.5 sm:mt-1 truncate">
                     {driveQuota?.limit
                       ? `Kuota: ${formatBytes(driveQuota.usage ?? 0)} / ${formatBytes(
                           driveQuota.limit
@@ -1814,14 +1898,14 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                   </p>
                 </div>
 
-                <div className="bg-[#047857] text-white border border-emerald-300/35 rounded-2xl p-5 shadow-[0_7px_0_#064E3B,0_14px_24px_-6px_rgba(4,120,87,0.38)]">
-                  <p className="text-xs font-medium text-emerald-100">
+                <div className="bg-[#047857] text-white border border-emerald-300/35 rounded-2xl p-3.5 sm:p-5 min-w-0 shadow-[0_6px_0_#064E3B,0_12px_20px_-6px_rgba(4,120,87,0.38)] sm:shadow-[0_7px_0_#064E3B,0_14px_24px_-6px_rgba(4,120,87,0.38)]">
+                  <p className="text-[11px] sm:text-xs font-medium text-emerald-100 truncate">
                     Efisiensi Kompresi
                   </p>
-                  <p className="font-display text-2xl font-bold text-white font-mono tabular-nums mt-1.5">
+                  <p className="font-display text-xl sm:text-2xl font-bold text-white font-mono tabular-nums mt-1 sm:mt-1.5 truncate">
                     {stats.savingsPct}%
                   </p>
-                  <p className="text-xs text-emerald-100/90 font-mono tabular-nums mt-1">
+                  <p className="text-[11px] sm:text-xs text-emerald-100/90 font-mono tabular-nums mt-0.5 sm:mt-1 truncate">
                     Hemat {formatBytes(stats.savedBytes)} lossless
                   </p>
                 </div>
@@ -1830,10 +1914,10 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
               {/* Either 3D Solid Menu Cards Overview OR Windows Explorer-style Selected Card Workspace */}
               {!activeCard ? (
                 <>
-                  <section className="space-y-4">
+                  <section className="space-y-4 min-w-0">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div>
-                        <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+                      <div className="min-w-0">
+                        <h1 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
                           Menu Kartu Berangkas
                         </h1>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -1841,7 +1925,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                         </p>
                       </div>
 
-                      <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl self-start">
+                      <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl self-start shrink-0">
                         <button
                           type="button"
                           onClick={() => setLayoutMode('grid')}
@@ -1874,9 +1958,9 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                       className={`vault-3d-preserve ${
                         layoutMode === 'grid'
                           ? appSettings.gridColumns === '2'
-                            ? 'grid grid-cols-1 sm:grid-cols-2 gap-5'
-                            : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5'
-                          : 'grid grid-cols-1 gap-4'
+                            ? 'grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-5'
+                            : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5'
+                          : 'grid grid-cols-1 gap-3.5 sm:gap-4'
                       }`}
                     >
                       {allMenuCards.map((card, index) => {
@@ -1893,14 +1977,14 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                         return (
                           <div
                             key={card.cardId}
-                            className={`group relative rounded-2xl text-white transition-all duration-150 ${
+                            className={`group relative rounded-2xl text-white transition-all duration-150 min-w-0 ${
                               theme.bg
                             } ${theme.bgHover} ${theme.innerBorder} ${
                               theme.baseShadow
                             } hover:-translate-y-0.5 active:translate-y-1 ${
                               layoutMode === 'list'
                                 ? 'p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4'
-                                : 'p-5 flex flex-col justify-between gap-5'
+                                : 'p-4 sm:p-5 flex flex-col justify-between gap-4 sm:gap-5'
                             }`}
                           >
                             {/* Top specular edge highlight for 3D depth */}
@@ -2387,7 +2471,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
       {isGuest && loginModalOpen && onRequestGoogleSignIn && (
         <div
           data-guest-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-emerald-950/60 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-emerald-950/60 backdrop-blur-xs p-3 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="guest-login-modal-title"
@@ -2396,7 +2480,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
           }}
         >
           <div
-            className="w-full max-w-sm vault-popup-green rounded-2xl shadow-2xl overflow-hidden"
+            className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-sm max-h-[90dvh] flex flex-col vault-popup-green rounded-2xl shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-4 py-3 border-b vault-popup-green-bar flex items-center justify-between gap-2">
@@ -2447,7 +2531,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                   }
                 });
               }}
-              className="p-4 space-y-3"
+              className="p-4 space-y-3 overflow-y-auto flex-1"
             >
               <div>
                 <label
@@ -2624,14 +2708,14 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 
       {globalSearchOpen && (
         <div
-          className="fixed inset-0 z-40 flex items-start justify-center bg-emerald-950/60 backdrop-blur-xs p-3 pt-16 sm:p-6 sm:pt-20"
+          className="fixed inset-0 z-40 flex items-start justify-center bg-emerald-950/60 backdrop-blur-xs p-3 pt-[max(1rem,env(safe-area-inset-top))] sm:p-6 sm:pt-20"
           role="dialog"
           aria-modal="true"
           aria-labelledby="global-search-title"
           onClick={() => setGlobalSearchOpen(false)}
         >
           <div
-            className="w-full max-w-xl max-h-[80vh] flex flex-col overflow-hidden vault-popup-green rounded-2xl shadow-2xl border-2 border-emerald-500/60"
+            className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-xl max-h-[82dvh] flex flex-col overflow-hidden vault-popup-green rounded-2xl shadow-2xl border-2 border-emerald-500/60"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-4 py-3 border-b vault-popup-green-bar flex items-center gap-2.5 shrink-0">

@@ -68,7 +68,7 @@ export const FileDetailsDrawer: React.FC<FileDetailsDrawerProps> = ({
       role="dialog"
       aria-modal="true"
     >
-      <div className="w-full max-w-sm vault-popup-green h-full border-l-2 border-emerald-500/75 shadow-2xl flex flex-col">
+      <div className="w-full max-w-[100vw] sm:max-w-sm vault-popup-green h-dvh border-l-2 border-emerald-500/75 shadow-2xl flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
         <div className="px-5 py-3.5 border-b vault-popup-green-bar flex items-center justify-between gap-3 shrink-0">
           <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 truncate">
             Detail Kriptografi Item

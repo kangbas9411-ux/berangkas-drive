@@ -28,6 +28,8 @@ export default defineConfig(() => {
           theme_color: '#047857',
           background_color: '#090D16',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
+          orientation: 'any',
           start_url: '/',
           scope: '/',
           icons: [

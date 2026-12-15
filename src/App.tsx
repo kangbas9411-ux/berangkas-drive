@@ -47,7 +47,6 @@ import {
   VaultFileRecord,
 } from './types/vault';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { PendingAccessView } from './components/PendingAccessView';
 import { VaultDashboard } from './components/VaultDashboard';
 
 function BrankasApp() {
@@ -639,7 +638,7 @@ function BrankasApp() {
 
   if (!authReady || (user && memberLoading)) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-[#090D16] flex items-center justify-center p-6">
+      <div className="min-h-dvh bg-slate-50 dark:bg-[#090D16] flex items-center justify-center p-6">
         <div className="text-center space-y-2">
           <div className="w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
           <p className="text-sm text-slate-600 dark:text-slate-400">Memuat BrankasDrive...</p>
@@ -652,6 +651,7 @@ function BrankasApp() {
     return (
       <VaultDashboard
         isGuest={true}
+        isAccessActive={false}
         userEmail=""
         userName="Tamu"
         userUid="guest"
@@ -693,45 +693,40 @@ function BrankasApp() {
     );
   }
 
-  if (!hasActiveAccess) {
-    return (
-      <PendingAccessView
-        userEmail={user.email || ''}
-        displayName={user.displayName || 'Anggota'}
-        onLogout={() => void handleLogout()}
-      />
-    );
-  }
-
-  const driveRemembered = Boolean(
-    accessToken ||
-      memberRecord?.driveConnected ||
-      vaultConfig?.driveFolderId ||
-      driveMemoryConnected
-  );
-  const rememberedDriveEmail =
-    memberRecord?.driveEmail || driveMemoryEmail || user.email || '';
+  const driveRemembered = hasActiveAccess
+    ? Boolean(
+        accessToken ||
+          memberRecord?.driveConnected ||
+          vaultConfig?.driveFolderId ||
+          driveMemoryConnected
+      )
+    : false;
+  const rememberedDriveEmail = hasActiveAccess
+    ? memberRecord?.driveEmail || driveMemoryEmail || user.email || ''
+    : '';
 
   return (
     <VaultDashboard
+      isGuest={false}
+      isAccessActive={hasActiveAccess}
       userEmail={user.email || ''}
       userName={user.displayName || user.email || 'Pengguna'}
       userUid={user.uid}
       isOwner={owner}
       appSettings={appSettings}
-      files={files}
-      filesLoading={filesLoading}
-      customCards={customCards}
-      members={allMembers}
-      invites={invites}
-      vaultConfig={vaultConfig}
-      configLoaded={configLoaded}
-      passphrase={passphrase}
-      accessToken={accessToken}
+      files={hasActiveAccess ? files : []}
+      filesLoading={hasActiveAccess ? filesLoading : false}
+      customCards={hasActiveAccess ? customCards : []}
+      members={owner ? allMembers : []}
+      invites={owner ? invites : []}
+      vaultConfig={hasActiveAccess ? vaultConfig : null}
+      configLoaded={hasActiveAccess ? configLoaded : false}
+      passphrase={hasActiveAccess ? passphrase : null}
+      accessToken={hasActiveAccess ? accessToken : null}
       driveRemembered={driveRemembered}
       rememberedDriveEmail={rememberedDriveEmail}
-      driveQuota={driveQuota}
-      externalError={externalError}
+      driveQuota={hasActiveAccess ? driveQuota : null}
+      externalError={hasActiveAccess ? externalError : null}
       onClearExternalError={() => setExternalError(null)}
       themeMode={themeMode}
       onChangeTheme={setThemeMode}

@@ -132,18 +132,18 @@ export const CardFolderWorkspace: React.FC<CardFolderWorkspaceProps> = ({
   };
 
   return (
-    <section className="space-y-4">
+    <section className="space-y-4 min-w-0 w-full">
       {/* Solid 3D Explorer Header + Top Grid Toggle inside every opened card */}
       <div
-        className={`vault-3d-preserve rounded-2xl p-4 sm:p-5 text-white ${theme.bg} ${theme.innerBorder} ${theme.baseShadow} flex flex-col gap-4`}
+        className={`vault-3d-preserve rounded-2xl p-3.5 sm:p-5 text-white ${theme.bg} ${theme.innerBorder} ${theme.baseShadow} flex flex-col gap-3.5 sm:gap-4 min-w-0`}
       >
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4 min-w-0">
+          <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
             <button
               type="button"
               onClick={onBack}
               aria-label="Kembali ke semua kartu"
-              className="p-2.5 rounded-xl bg-black/25 hover:bg-black/35 border border-white/20 text-white transition-colors cursor-pointer shrink-0"
+              className="p-2 sm:p-2.5 rounded-xl bg-black/25 hover:bg-black/35 border border-white/20 text-white transition-colors cursor-pointer shrink-0"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
@@ -155,25 +155,25 @@ export const CardFolderWorkspace: React.FC<CardFolderWorkspaceProps> = ({
               size="sm"
             />
 
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               {/* Explorer Breadcrumb Trail */}
-              <div className="flex items-center gap-1.5 text-xs text-white/80 font-medium">
+              <div className="flex items-center gap-1.5 text-xs text-white/80 font-medium min-w-0">
                 <button
                   type="button"
                   onClick={onBack}
-                  className="hover:text-white underline-offset-2 hover:underline cursor-pointer"
+                  className="hover:text-white underline-offset-2 hover:underline cursor-pointer shrink-0"
                 >
                   BrankasDrive
                 </button>
-                <ChevronRight className="w-3.5 h-3.5 opacity-70" />
+                <ChevronRight className="w-3.5 h-3.5 opacity-70 shrink-0" />
                 <span className="truncate text-white font-semibold">{activeCard.name}</span>
               </div>
 
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-0.5">
-                <h1 className="font-display text-xl font-bold text-white truncate">
+                <h1 className="font-display text-lg sm:text-xl font-bold text-white truncate">
                   Ruang {activeCard.name}
                 </h1>
-                <span className="font-mono text-xs text-white/85 tabular-nums">
+                <span className="font-mono text-[11px] sm:text-xs text-white/85 tabular-nums">
                   {files.length} file · {formatBytes(totalBytes)}
                 </span>
               </div>
@@ -191,7 +191,7 @@ export const CardFolderWorkspace: React.FC<CardFolderWorkspaceProps> = ({
                 type="button"
                 onClick={() => onChangeFolderViewMode('grid')}
                 title="Tampilan Grid Ikon (seperti folder Pictures)"
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   folderViewMode === 'grid'
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-white/85 hover:text-white hover:bg-white/10'
@@ -204,7 +204,7 @@ export const CardFolderWorkspace: React.FC<CardFolderWorkspaceProps> = ({
                 type="button"
                 onClick={() => onChangeFolderViewMode('list')}
                 title="Tampilan Daftar Detail"
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   folderViewMode === 'list'
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-white/85 hover:text-white hover:bg-white/10'
@@ -219,7 +219,7 @@ export const CardFolderWorkspace: React.FC<CardFolderWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={onOpenQuickEntry}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-black/25 hover:bg-black/35 border border-white/25 rounded-xl cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-black/25 hover:bg-black/35 border border-white/25 rounded-xl cursor-pointer whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>
@@ -235,7 +235,7 @@ export const CardFolderWorkspace: React.FC<CardFolderWorkspaceProps> = ({
             <button
               type="button"
               onClick={onOpenUpload}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-slate-900 bg-white hover:bg-slate-100 rounded-xl shadow-[0_3px_0_rgba(0,0,0,0.22)] active:translate-y-0.5 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-900 bg-white hover:bg-slate-100 rounded-xl shadow-[0_3px_0_rgba(0,0,0,0.22)] active:translate-y-0.5 cursor-pointer whitespace-nowrap"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>Unggah ke {activeCard.name}</span>
@@ -245,9 +245,9 @@ export const CardFolderWorkspace: React.FC<CardFolderWorkspaceProps> = ({
       </div>
 
       {/* Windows Explorer Filter & Search Strip */}
-      <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm">
+      <div className="bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm min-w-0">
         <div className="p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-50/80 dark:bg-slate-900/60">
-          <div className="flex items-center gap-1 p-1 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
+          <div className="flex items-center gap-1 p-1 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto max-w-full">
             {(
               [
                 { id: 'semua', label: 'Semua' },

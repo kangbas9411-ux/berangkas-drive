@@ -33,7 +33,7 @@ export const ConfirmActionModal: React.FC<ConfirmActionModalProps> = ({
       aria-modal="true"
       aria-labelledby="confirm-modal-title"
     >
-      <div className="w-full max-w-[340px] sm:max-w-sm max-h-[88vh] flex flex-col overflow-hidden vault-popup-green rounded-2xl shadow-2xl">
+      <div className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-sm max-h-[88dvh] flex flex-col overflow-hidden vault-popup-green rounded-2xl shadow-2xl">
         <div className="px-4 py-3 border-b vault-popup-green-bar flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div

@@ -36,7 +36,7 @@ export const FileLongPressModal: React.FC<FileLongPressModalProps> = ({
         aria-modal="true"
         aria-labelledby="file-action-popup-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xs vault-popup-green rounded-2xl shadow-2xl overflow-hidden max-h-[88vh] flex flex-col"
+        className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-xs vault-popup-green rounded-2xl shadow-2xl overflow-hidden max-h-[88dvh] flex flex-col"
       >
         <div className="px-4 py-3.5 border-b vault-popup-green-bar flex items-start justify-between gap-2.5 shrink-0">
           <div className="min-w-0">

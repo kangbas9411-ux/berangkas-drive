@@ -214,7 +214,7 @@ export const RegisterPricingModal: React.FC<RegisterPricingModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[380px] sm:max-w-md max-h-[92vh] flex flex-col overflow-hidden vault-popup-green rounded-2xl shadow-2xl"
+        className="w-full max-w-[calc(100vw-1.5rem)] sm:max-w-md max-h-[90dvh] flex flex-col overflow-hidden vault-popup-green rounded-2xl shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Pinned Header */}

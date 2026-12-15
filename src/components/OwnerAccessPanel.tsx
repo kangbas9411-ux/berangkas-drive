@@ -361,15 +361,15 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
       {/* Box 2 (Dedicated Box): Akun yang Mencoba Masuk */}
       <section
         aria-labelledby="login-attempts-box-title"
-        className="rounded-2xl border-2 border-amber-400/75 dark:border-amber-500/45 bg-amber-50/60 dark:bg-slate-900 p-5 space-y-4 shadow-sm"
+        className="rounded-2xl border-2 border-amber-400/75 dark:border-amber-500/45 bg-amber-50/60 dark:bg-slate-900 p-3.5 sm:p-5 space-y-4 shadow-sm min-w-0"
       >
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3.5 border-b border-amber-200 dark:border-slate-800">
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <ShieldAlert className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
               <h2
                 id="login-attempts-box-title"
-                className="font-display text-lg font-bold text-slate-900 dark:text-white"
+                className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white"
               >
                 Akun yang Mencoba Masuk
               </h2>
@@ -388,11 +388,11 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
             </p>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 bg-white dark:bg-slate-950 border border-amber-200 dark:border-slate-800 rounded-xl self-start shrink-0">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-white dark:bg-slate-950 border border-amber-200 dark:border-slate-800 rounded-xl self-start max-w-full">
             <button
               type="button"
               onClick={() => setAttemptBoxView('menunggu')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                 attemptBoxView === 'menunggu'
                   ? 'bg-amber-500 text-slate-950 shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -403,7 +403,7 @@ export const OwnerAccessPanel: React.FC<OwnerAccessPanelProps> = ({
             <button
               type="button"
               onClick={() => setAttemptBoxView('semua_masuk')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                 attemptBoxView === 'semua_masuk'
                   ? 'bg-emerald-600 text-white shadow-xs'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
