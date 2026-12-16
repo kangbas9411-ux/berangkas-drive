@@ -47,6 +47,7 @@ import {
   VaultFileRecord,
 } from './types/vault';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { VaultBootScreen } from './components/VaultBootScreen';
 import { VaultDashboard } from './components/VaultDashboard';
 
 function BrankasApp() {
@@ -58,9 +59,11 @@ function BrankasApp() {
 
   const [memberRecord, setMemberRecord] = useState<MemberRecord | null>(null);
   const [memberLoading, setMemberLoading] = useState(false);
+  const [memberResolvedUid, setMemberResolvedUid] = useState<string | null>(null);
 
   const [files, setFiles] = useState<VaultFileRecord[]>([]);
   const [filesLoading, setFilesLoading] = useState(true);
+  const [filesResolvedUid, setFilesResolvedUid] = useState<string | null>(null);
   const [customCards, setCustomCards] = useState<VaultCardRecord[]>([]);
 
   const [allMembers, setAllMembers] = useState<MemberRecord[]>([]);
@@ -164,6 +167,7 @@ function BrankasApp() {
         if (isSigningInRef.current) return;
         setUser(authedUser);
         setAccessToken(token ?? getCachedAccessToken());
+        setMemberLoading(true);
         setAuthReady(true);
       },
       () => {
@@ -171,7 +175,10 @@ function BrankasApp() {
         setUser(null);
         setAccessToken(null);
         setMemberRecord(null);
+        setMemberLoading(false);
+        setMemberResolvedUid(null);
         setFiles([]);
+        setFilesResolvedUid(null);
         setCustomCards([]);
         setAllMembers([]);
         setInvites([]);
@@ -236,6 +243,7 @@ function BrankasApp() {
         if (initialRecord.driveConnected) {
           writeDriveMemory(user.uid, initialRecord.driveEmail || user.email || '', '');
         }
+        setMemberResolvedUid(user.uid);
         setMemberLoading(false);
 
         unsubOwn = subscribeOwnMember(user.uid, (liveMember) => {
@@ -254,6 +262,7 @@ function BrankasApp() {
       .catch((err) => {
         if (!active) return;
         setAuthError(err instanceof Error ? err.message : 'Gagal memuat profil anggota.');
+        setMemberResolvedUid(user.uid);
         setMemberLoading(false);
       });
 
@@ -271,6 +280,7 @@ function BrankasApp() {
       setFiles([]);
       setCustomCards([]);
       setFilesLoading(false);
+      setFilesResolvedUid(null);
       setConfigLoaded(false);
       return;
     }
@@ -279,6 +289,7 @@ function BrankasApp() {
     const unsubFiles = subscribeVaultFiles(user.uid, (list) => {
       setFiles(list);
       setFilesLoading(false);
+      setFilesResolvedUid(user.uid);
     });
 
     const unsubCards = subscribeVaultCards(user.uid, (cards) => {
@@ -658,62 +669,15 @@ function BrankasApp() {
     await logout();
   }, [user?.uid]);
 
-  if (!authReady || (user && memberLoading)) {
-    return (
-      <div className="min-h-dvh bg-slate-50 dark:bg-[#090D16] flex items-center justify-center p-6">
-        <div className="text-center space-y-2">
-          <div className="w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
-          <p className="text-sm text-slate-600 dark:text-slate-400">Memuat BrankasDrive...</p>
-        </div>
-      </div>
-    );
-  }
+  const isBooting =
+    !authReady || Boolean(user && (memberLoading || memberResolvedUid !== user.uid));
+  const bootPhaseLabel = !authReady
+    ? 'Memeriksa sesi akun...'
+    : 'Menyiapkan ruang brankas...';
 
-  if (!user) {
-    return (
-      <VaultDashboard
-        isGuest={true}
-        isAccessActive={false}
-        userEmail=""
-        userName="Tamu"
-        userUid="guest"
-        isOwner={false}
-        appSettings={appSettings}
-        files={[]}
-        filesLoading={false}
-        customCards={[]}
-        members={[]}
-        invites={[]}
-        vaultConfig={null}
-        configLoaded={true}
-        passphrase={null}
-        accessToken={null}
-        driveQuota={null}
-        externalError={null}
-        themeMode={themeMode}
-        onChangeTheme={setThemeMode}
-        onSetPassphrase={async () => {}}
-        onLockVault={() => {}}
-        onRefreshDriveAuth={async () => null}
-        onFolderResolved={() => {}}
-        onLogout={() => {}}
-        onRequestGoogleSignIn={(emailHint, initialPass) =>
-          handleSignIn(initialPass, emailHint)
-        }
-        onVerifyGoogleForReset={handleVerifyGoogleForReset}
-        isSigningIn={isSigningIn}
-        initialForgotOpen={resetDeepLinkOpen}
-        onClearInitialForgot={() => {
-          setResetDeepLinkOpen(false);
-          if (typeof window !== 'undefined' && window.location.search.includes('resetVault')) {
-            window.history.replaceState({}, '', window.location.pathname);
-          }
-        }}
-        initialQrisOpen={false}
-        onDismissStartupQris={() => setStartupQrisDismissed(true)}
-      />
-    );
-  }
+  const effectiveFilesLoading = hasActiveAccess
+    ? filesLoading || filesResolvedUid !== user?.uid
+    : false;
 
   const driveRemembered = hasActiveAccess
     ? Boolean(
@@ -724,49 +688,99 @@ function BrankasApp() {
       )
     : false;
   const rememberedDriveEmail = hasActiveAccess
-    ? memberRecord?.driveEmail || driveMemoryEmail || user.email || ''
+    ? memberRecord?.driveEmail || driveMemoryEmail || user?.email || ''
     : '';
 
   return (
-    <VaultDashboard
-      isGuest={false}
-      isAccessActive={hasActiveAccess}
-      userEmail={user.email || ''}
-      userName={user.displayName || user.email || 'Pengguna'}
-      userUid={user.uid}
-      isOwner={owner}
-      appSettings={appSettings}
-      files={hasActiveAccess ? files : []}
-      filesLoading={hasActiveAccess ? filesLoading : false}
-      customCards={hasActiveAccess ? customCards : []}
-      members={owner ? allMembers : []}
-      invites={owner ? invites : []}
-      vaultConfig={hasActiveAccess ? vaultConfig : null}
-      configLoaded={hasActiveAccess ? configLoaded : false}
-      passphrase={hasActiveAccess ? passphrase : null}
-      accessToken={hasActiveAccess ? accessToken : null}
-      driveRemembered={driveRemembered}
-      rememberedDriveEmail={rememberedDriveEmail}
-      driveQuota={hasActiveAccess ? driveQuota : null}
-      externalError={hasActiveAccess ? externalError : null}
-      onClearExternalError={() => setExternalError(null)}
-      themeMode={themeMode}
-      onChangeTheme={setThemeMode}
-      onSetPassphrase={handleSetPassphrase}
-      onLockVault={() => setPassphrase(null)}
-      onRefreshDriveAuth={handleRefreshDriveAuth}
-      onFolderResolved={handleFolderResolved}
-      onLogout={() => void handleLogout()}
-      initialForgotOpen={resetDeepLinkOpen}
-      onClearInitialForgot={() => {
-        setResetDeepLinkOpen(false);
-        if (typeof window !== 'undefined' && window.location.search.includes('resetVault')) {
-          window.history.replaceState({}, '', window.location.pathname);
-        }
-      }}
-      initialQrisOpen={false}
-      onDismissStartupQris={() => setStartupQrisDismissed(true)}
-    />
+    <>
+      {!isBooting && !user && (
+        <VaultDashboard
+          isGuest={true}
+          isAccessActive={false}
+          userEmail=""
+          userName="Tamu"
+          userUid="guest"
+          isOwner={false}
+          appSettings={appSettings}
+          files={[]}
+          filesLoading={false}
+          customCards={[]}
+          members={[]}
+          invites={[]}
+          vaultConfig={null}
+          configLoaded={true}
+          passphrase={null}
+          accessToken={null}
+          driveQuota={null}
+          externalError={null}
+          themeMode={themeMode}
+          onChangeTheme={setThemeMode}
+          onSetPassphrase={async () => {}}
+          onLockVault={() => {}}
+          onRefreshDriveAuth={async () => null}
+          onFolderResolved={() => {}}
+          onLogout={() => {}}
+          onRequestGoogleSignIn={(emailHint, initialPass) =>
+            handleSignIn(initialPass, emailHint)
+          }
+          onVerifyGoogleForReset={handleVerifyGoogleForReset}
+          isSigningIn={isSigningIn}
+          initialForgotOpen={resetDeepLinkOpen}
+          onClearInitialForgot={() => {
+            setResetDeepLinkOpen(false);
+            if (typeof window !== 'undefined' && window.location.search.includes('resetVault')) {
+              window.history.replaceState({}, '', window.location.pathname);
+            }
+          }}
+          initialQrisOpen={false}
+          onDismissStartupQris={() => setStartupQrisDismissed(true)}
+        />
+      )}
+
+      {!isBooting && user && (
+        <VaultDashboard
+          isGuest={false}
+          isAccessActive={hasActiveAccess}
+          userEmail={user.email || ''}
+          userName={user.displayName || user.email || 'Pengguna'}
+          userUid={user.uid}
+          isOwner={owner}
+          appSettings={appSettings}
+          files={hasActiveAccess ? files : []}
+          filesLoading={effectiveFilesLoading}
+          customCards={hasActiveAccess ? customCards : []}
+          members={owner ? allMembers : []}
+          invites={owner ? invites : []}
+          vaultConfig={hasActiveAccess ? vaultConfig : null}
+          configLoaded={hasActiveAccess ? configLoaded : false}
+          passphrase={hasActiveAccess ? passphrase : null}
+          accessToken={hasActiveAccess ? accessToken : null}
+          driveRemembered={driveRemembered}
+          rememberedDriveEmail={rememberedDriveEmail}
+          driveQuota={hasActiveAccess ? driveQuota : null}
+          externalError={hasActiveAccess ? externalError : null}
+          onClearExternalError={() => setExternalError(null)}
+          themeMode={themeMode}
+          onChangeTheme={setThemeMode}
+          onSetPassphrase={handleSetPassphrase}
+          onLockVault={() => setPassphrase(null)}
+          onRefreshDriveAuth={handleRefreshDriveAuth}
+          onFolderResolved={handleFolderResolved}
+          onLogout={() => void handleLogout()}
+          initialForgotOpen={resetDeepLinkOpen}
+          onClearInitialForgot={() => {
+            setResetDeepLinkOpen(false);
+            if (typeof window !== 'undefined' && window.location.search.includes('resetVault')) {
+              window.history.replaceState({}, '', window.location.pathname);
+            }
+          }}
+          initialQrisOpen={false}
+          onDismissStartupQris={() => setStartupQrisDismissed(true)}
+        />
+      )}
+
+      <VaultBootScreen visible={isBooting} phaseLabel={bootPhaseLabel} />
+    </>
   );
 }
 

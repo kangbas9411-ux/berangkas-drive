@@ -30,6 +30,13 @@
     />
   </head>
   <body class="bg-slate-50 dark:bg-[#090D16] text-slate-900 dark:text-slate-100 antialiased selection:bg-blue-500/20 selection:text-blue-200">
+    <script>
+      try {
+        if (localStorage.getItem('brankas_theme_mode') === 'light') {
+          document.documentElement.classList.remove('dark');
+        }
+      } catch (e) {}
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

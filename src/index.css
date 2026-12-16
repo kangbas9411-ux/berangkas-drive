@@ -169,3 +169,41 @@
   width: 18px;
   min-width: 18px;
 }
+
+@keyframes vault-boot-orbit-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes vault-boot-progress-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  50% {
+    transform: translateX(100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.vault-boot-orbit {
+  transform-origin: 48px 48px;
+  animation: vault-boot-orbit-spin 1.65s linear infinite;
+}
+
+.vault-boot-bar {
+  animation: vault-boot-progress-slide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vault-boot-orbit,
+  .vault-boot-bar {
+    animation: none;
+  }
+}
+
