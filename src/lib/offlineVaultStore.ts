@@ -138,6 +138,21 @@ export async function getCachedEncryptedContainer(fileId: string): Promise<Uint8
   }
 }
 
+export async function removeCachedEncryptedContainer(fileId: string): Promise<void> {
+  try {
+    const db = await openOfflineDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(CACHE_STORE, 'readwrite');
+      tx.objectStore(CACHE_STORE).delete(fileId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // ignore cache cleanup failures
+  }
+}
+
 export async function enqueueOfflineUpload(item: OfflineQueuedUpload): Promise<void> {
   const db = await openOfflineDb();
   const payload = {

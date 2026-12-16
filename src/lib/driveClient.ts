@@ -808,6 +808,71 @@ export async function deleteDriveFile(accessToken: string, driveFileId: string):
   }
 }
 
+const PENDING_DRIVE_DELETE_PREFIX = 'brankas_pending_drive_deletes_';
+
+export function enqueuePendingDriveDelete(uid: string, driveFileId: string): void {
+  if (typeof localStorage === 'undefined' || !uid || !driveFileId || driveFileId === 'firestore_inline') {
+    return;
+  }
+  try {
+    const key = `${PENDING_DRIVE_DELETE_PREFIX}${uid}`;
+    const raw = localStorage.getItem(key);
+    const existing: string[] = raw ? (JSON.parse(raw) as string[]) : [];
+    if (!existing.includes(driveFileId)) {
+      existing.push(driveFileId);
+      localStorage.setItem(key, JSON.stringify(existing));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function flushPendingDriveDeletes(uid: string, accessToken: string): Promise<void> {
+  if (typeof localStorage === 'undefined' || !uid || !accessToken) {
+    return;
+  }
+  const key = `${PENDING_DRIVE_DELETE_PREFIX}${uid}`;
+  let pending: string[] = [];
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      localStorage.removeItem(key);
+      return;
+    }
+    pending = parsed.filter((id): id is string => typeof id === 'string' && id.length > 0);
+  } catch {
+    return;
+  }
+
+  if (pending.length === 0) return;
+
+  const remaining: string[] = [];
+  for (let i = 0; i < pending.length; i += 1) {
+    const driveFileId = pending[i];
+    try {
+      await deleteDriveFile(accessToken, driveFileId);
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        remaining.push(...pending.slice(i));
+        break;
+      }
+      remaining.push(driveFileId);
+    }
+  }
+
+  try {
+    if (remaining.length === 0) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(remaining));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export async function fetchDriveQuota(accessToken: string): Promise<DriveStorageQuota | null> {
   const res = await fetch(`${DRIVE_API_BASE}/about?fields=storageQuota,user(emailAddress)`, {
     headers: { Authorization: `Bearer ${accessToken}` },

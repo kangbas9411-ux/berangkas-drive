@@ -11,9 +11,9 @@ import {
   Globe,
 } from 'lucide-react';
 import {
-  decryptThumbnailUrl,
   isPhotoVaultFile,
   isVideoVaultFile,
+  resolveLocalMediaThumbnailUrl,
 } from '../lib/mediaThumbnail';
 import { VaultFileRecord } from '../types/vault';
 import { FileExplorer3DTileIcon } from './Card3DArt';
@@ -34,6 +34,7 @@ export const VaultFileThumbnail: React.FC<VaultFileThumbnailProps> = ({
   const isPhoto = isPhotoVaultFile(file);
   const isVideo = isVideoVaultFile(file);
   const encryptedThumb = file.encryptedThumb;
+  const inlineCiphertext = file.inlineCiphertext;
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -41,14 +42,14 @@ export const VaultFileThumbnail: React.FC<VaultFileThumbnailProps> = ({
     let active = true;
     setImgFailed(false);
 
-    if (!encryptedThumb || !passphrase || (!isPhoto && !isVideo)) {
+    if (!passphrase || (!isPhoto && !isVideo)) {
       setThumbUrl(null);
       return () => {
         active = false;
       };
     }
 
-    void decryptThumbnailUrl(file.fileId, encryptedThumb, passphrase).then((url) => {
+    void resolveLocalMediaThumbnailUrl(file, passphrase).then((url) => {
       if (active) {
         setThumbUrl(url);
       }
@@ -57,7 +58,7 @@ export const VaultFileThumbnail: React.FC<VaultFileThumbnailProps> = ({
     return () => {
       active = false;
     };
-  }, [file.fileId, encryptedThumb, passphrase, isPhoto, isVideo]);
+  }, [file.fileId, encryptedThumb, inlineCiphertext, passphrase, isPhoto, isVideo, file]);
 
   if (variant === 'compact') {
     if (thumbUrl && !imgFailed) {
@@ -130,8 +131,8 @@ export const VaultFileThumbnail: React.FC<VaultFileThumbnailProps> = ({
         />
         {isVideo && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15 group-hover:bg-black/25 transition-colors">
-            <span className="w-10 h-10 rounded-full bg-black/70 backdrop-blur-xs border border-white/35 text-white flex items-center justify-center shadow-lg">
-              <Play className="w-4 h-4 fill-current ml-0.5" />
+            <span className="w-9 h-9 rounded-full bg-black/70 backdrop-blur-xs border border-white/35 text-white flex items-center justify-center shadow-lg">
+              <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
             </span>
           </div>
         )}
@@ -143,14 +144,9 @@ export const VaultFileThumbnail: React.FC<VaultFileThumbnailProps> = ({
     <div className={`relative w-full h-full flex flex-col items-center justify-center ${className}`}>
       <FileExplorer3DTileIcon file={file} />
       {(isPhoto || isVideo) && !passphrase && (
-        <span className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-900/75 text-amber-200 text-[9px] font-semibold">
-          <Lock className="w-2.5 h-2.5" />
+        <span className="mt-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-slate-900/75 text-amber-200 text-[8px] font-semibold">
+          <Lock className="w-2 h-2" />
           <span>Terkunci</span>
-        </span>
-      )}
-      {(isPhoto || isVideo) && passphrase && !encryptedThumb && (
-        <span className="mt-1.5 text-[10px] font-medium text-slate-500 dark:text-slate-400">
-          Ketuk untuk lihat &amp; buat pratinjau
         </span>
       )}
     </div>

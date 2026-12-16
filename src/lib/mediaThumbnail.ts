@@ -1,10 +1,14 @@
 import {
   base64ToBytes,
   bytesToBase64,
+  computeSha256Hex,
+  decompressLossless,
   decryptVaultContainer,
   encryptVaultContainer,
   toBlobPart,
 } from './cryptoVault';
+import { getCachedEncryptedContainer } from './offlineVaultStore';
+import { saveVaultFileThumb } from './vaultFirestore';
 import { VAULT_LIMITS, VaultFileRecord } from '../types/vault';
 
 const PHOTO_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif|svg|heic|heif)$/i;
@@ -51,6 +55,27 @@ export function isMediaPreviewable(
   return isPhotoVaultFile(file) || isVideoVaultFile(file);
 }
 
+function inferImageMimeFromName(fileName: string, fallbackMime?: string): string {
+  if (fallbackMime && fallbackMime.startsWith('image/')) return fallbackMime;
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  if (lower.endsWith('.avif')) return 'image/avif';
+  return 'image/jpeg';
+}
+
+function inferVideoMimeFromName(fileName: string, fallbackMime?: string): string {
+  if (fallbackMime && fallbackMime.startsWith('video/')) return fallbackMime;
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.mov')) return 'video/quicktime';
+  if (lower.endsWith('.mkv')) return 'video/x-matroska';
+  return 'video/mp4';
+}
+
 async function canvasToThumbnailBytes(
   drawFn: (ctx: CanvasRenderingContext2D, targetW: number, targetH: number) => void,
   srcWidth: number,
@@ -93,11 +118,17 @@ async function canvasToThumbnailBytes(
 async function extractPhotoThumbBytes(
   source: Blob,
   maxDim: number,
-  quality: number
+  quality: number,
+  fileName = ''
 ): Promise<Uint8Array | null> {
+  const typedSource =
+    source.type && source.type.startsWith('image/')
+      ? source
+      : new Blob([source], { type: inferImageMimeFromName(fileName, source.type) });
+
   if (typeof createImageBitmap === 'function') {
     try {
-      const bitmap = await createImageBitmap(source);
+      const bitmap = await createImageBitmap(typedSource);
       try {
         return await canvasToThumbnailBytes(
           (ctx, w, h) => ctx.drawImage(bitmap, 0, 0, w, h),
@@ -115,7 +146,7 @@ async function extractPhotoThumbBytes(
   }
 
   if (typeof Image === 'undefined' || typeof URL === 'undefined') return null;
-  const objUrl = URL.createObjectURL(source);
+  const objUrl = URL.createObjectURL(typedSource);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
@@ -148,15 +179,21 @@ async function extractPhotoThumbBytes(
 async function extractVideoThumbBytes(
   source: Blob,
   maxDim: number,
-  quality: number
+  quality: number,
+  fileName = ''
 ): Promise<Uint8Array | null> {
   if (typeof document === 'undefined' || typeof URL === 'undefined') return null;
+  const typedSource =
+    source.type && source.type.startsWith('video/')
+      ? source
+      : new Blob([source], { type: inferVideoMimeFromName(fileName, source.type) });
+
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
-  video.preload = 'metadata';
+  video.preload = 'auto';
 
-  const objUrl = URL.createObjectURL(source);
+  const objUrl = URL.createObjectURL(typedSource);
   try {
     const ready = await new Promise<boolean>((resolve) => {
       let settled = false;
@@ -169,7 +206,7 @@ async function extractVideoThumbBytes(
 
       const timeoutId = window.setTimeout(() => {
         finish(video.videoWidth > 0 && video.videoHeight > 0);
-      }, 4500);
+      }, 6500);
 
       video.onloadedmetadata = () => {
         const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
@@ -243,13 +280,14 @@ export async function generateEncryptedMediaThumbnail(
   try {
     const attempts = [
       { maxDim: 360, quality: 0.72 },
-      { maxDim: 220, quality: 0.55 },
+      { maxDim: 240, quality: 0.58 },
+      { maxDim: 160, quality: 0.45 },
     ];
 
     for (const { maxDim, quality } of attempts) {
       const thumbBytes = isPhoto
-        ? await extractPhotoThumbBytes(source, maxDim, quality)
-        : await extractVideoThumbBytes(source, maxDim, quality);
+        ? await extractPhotoThumbBytes(source, maxDim, quality, fileName)
+        : await extractVideoThumbBytes(source, maxDim, quality, fileName);
 
       if (!thumbBytes || thumbBytes.byteLength === 0) return undefined;
 
@@ -274,6 +312,23 @@ function makeThumbCacheKey(fileId: string, encryptedThumb: string, passphrase: s
   const thumbTail = encryptedThumb.slice(-16);
   const passHint = `${passphrase.length}:${passphrase.slice(0, 3)}`;
   return `${fileId}|${passHint}|${thumbHead}|${thumbTail}`;
+}
+
+function makeDirectThumbCacheKey(fileId: string, passphrase: string): string {
+  const passHint = `${passphrase.length}:${passphrase.slice(0, 3)}`;
+  return `direct|${fileId}|${passHint}`;
+}
+
+function putThumbCache(key: string, url: string) {
+  if (thumbUrlCache.size >= MAX_CACHED_THUMBS) {
+    const firstKey = thumbUrlCache.keys().next().value;
+    if (firstKey) {
+      const oldUrl = thumbUrlCache.get(firstKey);
+      thumbUrlCache.delete(firstKey);
+      if (oldUrl) URL.revokeObjectURL(oldUrl);
+    }
+  }
+  thumbUrlCache.set(key, url);
 }
 
 export function clearThumbnailUrlCache(): void {
@@ -316,16 +371,7 @@ export async function decryptThumbnailUrl(
           : 'image/jpeg';
       const blob = new Blob([toBlobPart(payload)], { type: mime });
       const url = URL.createObjectURL(blob);
-
-      if (thumbUrlCache.size >= MAX_CACHED_THUMBS) {
-        const firstKey = thumbUrlCache.keys().next().value;
-        if (firstKey) {
-          const oldUrl = thumbUrlCache.get(firstKey);
-          thumbUrlCache.delete(firstKey);
-          if (oldUrl) URL.revokeObjectURL(oldUrl);
-        }
-      }
-      thumbUrlCache.set(key, url);
+      putThumbCache(key, url);
       return url;
     } catch {
       return null;
@@ -335,5 +381,105 @@ export async function decryptThumbnailUrl(
   })();
 
   inFlightDecrypts.set(key, promise);
+  return promise;
+}
+
+/**
+ * Automatically builds a thumbnail URL & persists encryptedThumb in Firestore
+ * for existing media items that have inlineCiphertext or a cached encrypted blob.
+ */
+export async function resolveLocalMediaThumbnailUrl(
+  file: VaultFileRecord,
+  passphrase: string
+): Promise<string | null> {
+  if (!passphrase) return null;
+
+  if (file.encryptedThumb) {
+    return decryptThumbnailUrl(file.fileId, file.encryptedThumb, passphrase);
+  }
+
+  const directKey = makeDirectThumbCacheKey(file.fileId, passphrase);
+  const cachedDirect = thumbUrlCache.get(directKey);
+  if (cachedDirect) return cachedDirect;
+
+  const existingFlight = inFlightDecrypts.get(directKey);
+  if (existingFlight) return existingFlight;
+
+  const promise = (async (): Promise<string | null> => {
+    try {
+      let encryptedBytes: Uint8Array | null = null;
+      if (file.inlineCiphertext) {
+        encryptedBytes = base64ToBytes(file.inlineCiphertext);
+      } else {
+        encryptedBytes = await getCachedEncryptedContainer(file.fileId);
+      }
+      if (!encryptedBytes) return null;
+
+      const { payload, algo } = await decryptVaultContainer(encryptedBytes, passphrase);
+      const restored = decompressLossless(payload, algo);
+      const actualHash = await computeSha256Hex(restored);
+      if (actualHash !== file.sha256) return null;
+
+      const isPhoto = isPhotoVaultFile(file);
+      const isVideo = !isPhoto && isVideoVaultFile(file);
+      if (!isPhoto && !isVideo) return null;
+
+      const mime = isPhoto
+        ? inferImageMimeFromName(file.originalName, file.mimeType)
+        : inferVideoMimeFromName(file.originalName, file.mimeType);
+      const blob = new Blob([toBlobPart(restored)], { type: mime });
+
+      const thumbBytes = isPhoto
+        ? await extractPhotoThumbBytes(blob, 360, 0.72, file.originalName)
+        : await extractVideoThumbBytes(blob, 360, 0.72, file.originalName);
+
+      if (thumbBytes && thumbBytes.byteLength > 0) {
+        const previewUrl = URL.createObjectURL(
+          new Blob([toBlobPart(thumbBytes)], {
+            type:
+              thumbBytes.length >= 12 &&
+              thumbBytes[0] === 0x52 &&
+              thumbBytes[1] === 0x49 &&
+              thumbBytes[2] === 0x46 &&
+              thumbBytes[3] === 0x46
+                ? 'image/webp'
+                : 'image/jpeg',
+          })
+        );
+        putThumbCache(directKey, previewUrl);
+
+        // Save encryptedThumb in background so future loads are instant
+        void (async () => {
+          const encryptedThumb = await generateEncryptedMediaThumbnail(
+            blob,
+            mime,
+            file.originalName,
+            passphrase
+          );
+          if (encryptedThumb) {
+            await saveVaultFileThumb(file.fileId, encryptedThumb).catch(() => {
+              // ignore duplicate/offline error
+            });
+          }
+        })();
+
+        return previewUrl;
+      }
+
+      if (isPhoto) {
+        const fallbackUrl = URL.createObjectURL(blob);
+        putThumbCache(directKey, fallbackUrl);
+        return fallbackUrl;
+      }
+
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inFlightDecrypts.delete(directKey);
+    }
+  })();
+
+  inFlightDecrypts.set(directKey, promise);
   return promise;
 }

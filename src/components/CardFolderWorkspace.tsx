@@ -331,112 +331,17 @@ export const CardFolderWorkspace: React.FC<CardFolderWorkspaceProps> = ({
             </div>
           </div>
         ) : folderViewMode === 'grid' ? (
-          /* Compact 3-Column+ Full-Screen Gallery & File Grid */
-          <div className="p-2 sm:p-4">
-            <div
-              className={
-                isGalleryFolder
-                  ? 'grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 xl:grid-cols-6 gap-1.5 sm:gap-2.5'
-                  : 'grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 xl:grid-cols-6 gap-2 sm:gap-3'
-              }
-            >
+          /* Clean Visual Gallery & File Grid (2 columns on mobile, clean preview above info) */
+          <div className="p-2.5 sm:p-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2.5 sm:gap-3">
               {files.map((file) => {
                 const savings = calcSavingsPercent(file.originalSize, file.encryptedSize);
                 const isBusy = downloadingId === file.fileId;
                 const isMedia = isMediaPreviewable(file);
-                const hasVisibleThumb = isMedia && Boolean(file.encryptedThumb && passphrase);
+                const hasVisibleThumb =
+                  isMedia && Boolean((file.encryptedThumb || file.inlineCiphertext) && passphrase);
                 const isVideo = isVideoVaultFile(file);
 
-                if (isMedia && isGalleryFolder) {
-                  return (
-                    <div
-                      key={file.fileId}
-                      role="button"
-                      tabIndex={0}
-                      onPointerDown={(e) => handlePointerDown(e, file)}
-                      onPointerMove={handlePointerMove}
-                      onPointerUp={clearPressTimer}
-                      onPointerCancel={clearPressTimer}
-                      onPointerLeave={clearPressTimer}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        clearPressTimer();
-                        onLongPressFile(file);
-                      }}
-                      onClick={() => handleTileClick(file)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          handleTileClick(file);
-                        }
-                      }}
-                      className="group relative aspect-square select-none rounded-xl overflow-hidden bg-slate-100 dark:bg-[#131B2B] hover:ring-2 hover:ring-blue-500 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    >
-                      <VaultFileThumbnail
-                        file={file}
-                        passphrase={passphrase}
-                        variant="gallery"
-                      />
-
-                      {isVideo && hasVisibleThumb && (
-                        <span className="pointer-events-none absolute top-1 left-1 px-1 py-0.5 rounded bg-black/65 text-white font-mono text-[8px] font-bold tracking-wide">
-                          VIDEO
-                        </span>
-                      )}
-
-                      <button
-                        type="button"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onLongPressFile(file);
-                        }}
-                        aria-label={`Menu aksi untuk ${file.originalName}`}
-                        title="Unduh, Salin, Bagikan, atau Hapus"
-                        className="absolute top-1 right-1 p-1 rounded-md bg-black/50 hover:bg-blue-600 text-white backdrop-blur-xs transition-colors cursor-pointer z-10"
-                      >
-                        <MoreVertical className="w-3 h-3" />
-                      </button>
-
-                      <div className="absolute inset-x-0 bottom-0 px-1.5 pb-1 pt-4 bg-gradient-to-t from-black/85 via-black/45 to-transparent text-white flex items-end justify-between gap-1">
-                        <div className="min-w-0 flex-1">
-                          <p
-                            title={file.originalName}
-                            className="text-[10px] font-medium leading-tight truncate"
-                          >
-                            {file.originalName}
-                          </p>
-                          <p className="text-[8px] font-mono text-white/75 tabular-nums truncate">
-                            {formatBytes(file.originalSize)}
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDownload(file);
-                          }}
-                          disabled={isBusy}
-                          aria-label={`Unduh ${file.originalName}`}
-                          title="Unduh file asli"
-                          className="p-1 rounded-md bg-emerald-600/90 hover:bg-emerald-500 text-white shrink-0 cursor-pointer disabled:opacity-50"
-                        >
-                          <Download className="w-2.5 h-2.5" />
-                        </button>
-                      </div>
-
-                      {isBusy && (
-                        <span className="absolute inset-0 bg-slate-950/70 text-white text-[10px] font-semibold flex items-center justify-center z-20">
-                          Proses...
-                        </span>
-                      )}
-                    </div>
-                  );
-                }
-
-                // Compact small file tile (3 per row on phone, minimal clean tile)
                 return (
                   <div
                     key={file.fileId}
@@ -459,68 +364,85 @@ export const CardFolderWorkspace: React.FC<CardFolderWorkspaceProps> = ({
                         handleTileClick(file);
                       }
                     }}
-                    className="group relative select-none rounded-xl bg-slate-50 dark:bg-[#151E30] hover:bg-slate-100 dark:hover:bg-[#1B263B] p-1.5 sm:p-2 flex flex-col justify-between gap-1.5 transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="group relative select-none rounded-xl bg-slate-100 dark:bg-[#131B2E] border border-slate-200/90 dark:border-slate-800/90 hover:border-blue-500/70 p-2 flex flex-col justify-between gap-2 transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
                   >
-                    <button
-                      type="button"
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onLongPressFile(file);
-                      }}
-                      aria-label={`Menu aksi untuk ${file.originalName}`}
-                      title="Unduh, Salin, Bagikan, atau Hapus"
-                      className="absolute top-1.5 right-1.5 p-1 rounded-md bg-white/85 dark:bg-slate-900/85 text-slate-600 dark:text-slate-300 hover:bg-blue-600 hover:text-white transition-colors cursor-pointer z-10"
+                    {/* Preview Box (Photo/Video frame or compact 3D icon) */}
+                    <div
+                      className={`relative w-full ${
+                        isMedia ? 'h-24 sm:h-28' : 'h-16 sm:h-20'
+                      } rounded-lg overflow-hidden bg-white dark:bg-[#0B101B] flex items-center justify-center`}
                     >
-                      <MoreVertical className="w-3 h-3" />
-                    </button>
-
-                    {/* Compact Preview Stage */}
-                    <div className="h-16 sm:h-20 rounded-lg bg-white dark:bg-[#0B101B] flex items-center justify-center relative overflow-hidden">
                       <VaultFileThumbnail
                         file={file}
                         passphrase={passphrase}
                         variant="gallery"
                       />
-                      <span
-                        title={
-                          file.storageProvider === 'firestore' || file.inlineCiphertext
-                            ? 'Terenkripsi AES-256-GCM · Brankas Cloud'
-                            : 'Terenkripsi AES-256-GCM · Google Drive'
-                        }
-                        className="absolute bottom-1 left-1 inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-slate-900/80 text-white font-mono text-[8px] leading-none"
-                      >
-                        {file.storageProvider === 'firestore' || file.storageProvider === 'both' ? (
-                          <Cloud className="w-2 h-2 text-cyan-400" />
-                        ) : (
-                          <Lock className="w-2 h-2 text-emerald-400" />
-                        )}
-                        <span>
-                          {file.storageProvider === 'firestore'
-                            ? 'CLOUD'
-                            : file.storageProvider === 'both'
-                            ? 'C+D'
-                            : 'AES'}
+
+                      {isVideo && hasVisibleThumb && (
+                        <span className="pointer-events-none absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-white font-mono text-[8px] font-bold tracking-wide">
+                          VIDEO
                         </span>
-                      </span>
+                      )}
+
+                      {!isMedia && (
+                        <span
+                          title={
+                            file.storageProvider === 'firestore' || file.inlineCiphertext
+                              ? 'Terenkripsi AES-256-GCM · Brankas Cloud'
+                              : 'Terenkripsi AES-256-GCM · Google Drive'
+                          }
+                          className="absolute bottom-1 left-1 inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-slate-900/80 text-white font-mono text-[8px] leading-none"
+                        >
+                          {file.storageProvider === 'firestore' ||
+                          file.storageProvider === 'both' ? (
+                            <Cloud className="w-2 h-2 text-cyan-400" />
+                          ) : (
+                            <Lock className="w-2 h-2 text-emerald-400" />
+                          )}
+                          <span>
+                            {file.storageProvider === 'firestore'
+                              ? 'CLOUD'
+                              : file.storageProvider === 'both'
+                              ? 'C+D'
+                              : 'AES'}
+                          </span>
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onLongPressFile(file);
+                        }}
+                        aria-label={`Menu aksi untuk ${file.originalName}`}
+                        title="Unduh, Salin, Bagikan, atau Hapus"
+                        className="absolute top-1.5 right-1.5 p-1 rounded-md bg-black/45 hover:bg-blue-600 text-white backdrop-blur-xs transition-colors cursor-pointer z-10"
+                      >
+                        <MoreVertical className="w-3 h-3" />
+                      </button>
+
                       {isBusy && (
-                        <span className="absolute inset-0 bg-slate-950/65 text-white text-[10px] font-semibold flex items-center justify-center">
+                        <span className="absolute inset-0 bg-slate-950/70 text-white text-[10px] font-semibold flex items-center justify-center z-20">
                           Proses...
                         </span>
                       )}
                     </div>
 
-                    <div className="min-w-0 space-y-1">
+                    {/* Clean Footer Below Preview (No Overlapping Text) */}
+                    <div className="min-w-0 space-y-1 px-0.5">
                       <p
                         title={file.originalName}
-                        className="text-[10px] sm:text-[11px] font-semibold text-slate-900 dark:text-white line-clamp-2 leading-tight break-words"
+                        className="text-[11px] sm:text-xs font-semibold text-slate-900 dark:text-white line-clamp-2 leading-snug break-words"
                       >
                         {file.originalName}
                       </p>
-                      <div className="flex items-center justify-between gap-1 text-[9px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+
+                      <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
                         <span className="truncate">
                           {formatBytes(file.originalSize)}
-                          {savings > 0 ? ` -${savings}%` : ''}
+                          {!isMedia && savings > 0 ? ` · -${savings}%` : ''}
                         </span>
                         <button
                           type="button"
@@ -538,6 +460,10 @@ export const CardFolderWorkspace: React.FC<CardFolderWorkspaceProps> = ({
                           <span className="hidden sm:inline">{isBusy ? '...' : 'Unduh'}</span>
                         </button>
                       </div>
+
+                      <p className="text-[9px] text-slate-500 dark:text-slate-400/80 truncate">
+                        Tekan lama untuk pilihan
+                      </p>
                     </div>
                   </div>
                 );

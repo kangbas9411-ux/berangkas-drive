@@ -44,6 +44,7 @@ import {
   deleteDriveFile,
   downloadEncryptedBlobFromDrive,
   DriveAuthExpiredError,
+  enqueuePendingDriveDelete,
   ensureVaultFolder,
   uploadEncryptedBlobToDrive,
 } from '../lib/driveClient';
@@ -61,6 +62,7 @@ import {
   getCachedEncryptedContainer,
   getOfflineUploadQueue,
   OFFLINE_QUEUE_EVENT,
+  removeCachedEncryptedContainer,
   removeOfflineUpload,
 } from '../lib/offlineVaultStore';
 import {
@@ -68,6 +70,7 @@ import {
   deleteVaultCardRecord,
   deleteVaultFileRecord,
   saveVaultConfig,
+  saveVaultFileThumb,
 } from '../lib/vaultFirestore';
 import {
   AppSettingsRecord,
@@ -98,6 +101,7 @@ import { FileLongPressModal } from './FileLongPressModal';
 import { ForgotPasswordModal } from './ForgotPasswordModal';
 import {
   clearThumbnailUrlCache,
+  generateEncryptedMediaThumbnail,
   isMediaPreviewable,
 } from '../lib/mediaThumbnail';
 import { GoogleSignInButton } from './GoogleSignInButton';
@@ -112,6 +116,135 @@ import { VaultFileThumbnail } from './VaultFileThumbnail';
 import { VaultPassphraseModal } from './VaultPassphraseModal';
 
 type ActiveSection = 'vault' | 'members' | 'admin_settings' | 'security';
+
+const NAV_STORAGE_KEY = 'brankas_nav_state_v1';
+
+interface PersistedNavState {
+  uid: string;
+  section: ActiveSection;
+  selectedCardId: string | null;
+  folderViewMode: 'grid' | 'list';
+  layoutMode: 'grid' | 'list' | null;
+  categoryFilter: 'semua' | FileCategory;
+  searchQuery: string;
+  mediaFileId: string | null;
+  selectedFileId: string | null;
+  textFileId: string | null;
+}
+
+const VALID_CATEGORIES = new Set<'semua' | FileCategory>([
+  'semua',
+  'dokumen',
+  'gambar',
+  'arsip',
+  'media',
+  'lainnya',
+]);
+
+function normalizeSection(
+  raw: string | null | undefined,
+  isOwner: boolean,
+  isGuest: boolean
+): ActiveSection {
+  if (raw === 'members' || raw === 'admin_settings') {
+    return isOwner && !isGuest ? raw : 'vault';
+  }
+  if (raw === 'security') return 'security';
+  return 'vault';
+}
+
+function readInitialNavState(
+  userUid: string,
+  isOwner: boolean,
+  isGuest: boolean,
+  defaultCardLayout: 'grid' | 'list'
+): {
+  section: ActiveSection;
+  selectedCardId: string | null;
+  folderViewMode: 'grid' | 'list';
+  layoutMode: 'grid' | 'list';
+  hasExplicitLayout: boolean;
+  categoryFilter: 'semua' | FileCategory;
+  searchQuery: string;
+  mediaFileId: string | null;
+  selectedFileId: string | null;
+  textFileId: string | null;
+} {
+  let stored: Partial<PersistedNavState> | null = null;
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(NAV_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PersistedNavState>;
+        if (parsed && parsed.uid === userUid) {
+          stored = parsed;
+        }
+      }
+    } catch {
+      stored = null;
+    }
+
+    // URL hash takes precedence when present (deep link / direct refresh)
+    try {
+      const hash = window.location.hash;
+      if (hash && hash.length > 1) {
+        const params = new URLSearchParams(hash.slice(1));
+        const hashSection = params.get('s');
+        const hashCard = params.get('c');
+        if (hashSection || hashCard) {
+          const resolvedSection = normalizeSection(hashSection || 'vault', isOwner, isGuest);
+          return {
+            section: resolvedSection,
+            selectedCardId: resolvedSection === 'vault' && hashCard ? hashCard : null,
+            folderViewMode: stored?.folderViewMode === 'list' ? 'list' : 'grid',
+            layoutMode:
+              stored?.layoutMode === 'grid' || stored?.layoutMode === 'list'
+                ? stored.layoutMode
+                : defaultCardLayout,
+            hasExplicitLayout:
+              stored?.layoutMode === 'grid' || stored?.layoutMode === 'list',
+            categoryFilter:
+              stored?.categoryFilter && VALID_CATEGORIES.has(stored.categoryFilter)
+                ? stored.categoryFilter
+                : 'semua',
+            searchQuery: typeof stored?.searchQuery === 'string' ? stored.searchQuery : '',
+            mediaFileId: typeof stored?.mediaFileId === 'string' ? stored.mediaFileId : null,
+            selectedFileId:
+              typeof stored?.selectedFileId === 'string' ? stored.selectedFileId : null,
+            textFileId: typeof stored?.textFileId === 'string' ? stored.textFileId : null,
+          };
+        }
+      }
+    } catch {
+      // Ignore malformed hash
+    }
+  }
+
+  const resolvedSection = normalizeSection(stored?.section, isOwner, isGuest);
+  return {
+    section: resolvedSection,
+    selectedCardId:
+      resolvedSection === 'vault' && typeof stored?.selectedCardId === 'string'
+        ? stored.selectedCardId
+        : null,
+    folderViewMode: stored?.folderViewMode === 'list' ? 'list' : 'grid',
+    layoutMode:
+      stored?.layoutMode === 'grid' || stored?.layoutMode === 'list'
+        ? stored.layoutMode
+        : defaultCardLayout,
+    hasExplicitLayout:
+      stored?.layoutMode === 'grid' || stored?.layoutMode === 'list',
+    categoryFilter:
+      stored?.categoryFilter && VALID_CATEGORIES.has(stored.categoryFilter)
+        ? stored.categoryFilter
+        : 'semua',
+    searchQuery: typeof stored?.searchQuery === 'string' ? stored.searchQuery : '',
+    mediaFileId: typeof stored?.mediaFileId === 'string' ? stored.mediaFileId : null,
+    selectedFileId:
+      typeof stored?.selectedFileId === 'string' ? stored.selectedFileId : null,
+    textFileId: typeof stored?.textFileId === 'string' ? stored.textFileId : null,
+  };
+}
 
 interface VaultDashboardProps {
   isGuest?: boolean;
@@ -196,10 +329,28 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 }) => {
   const isPendingActivation = !isGuest && !isAccessActive;
   const isFeatureLocked = isGuest || !isAccessActive;
-  const [section, setSection] = useState<ActiveSection>('vault');
-  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
-  const [layoutMode, setLayoutMode] = useState<'grid' | 'list'>(appSettings.defaultCardLayout);
-  const [folderViewMode, setFolderViewMode] = useState<'grid' | 'list'>('grid');
+  const initialNav = useMemo(
+    () => readInitialNavState(userUid, isOwner, isGuest, appSettings.defaultCardLayout),
+    // Initialize synchronously once per mount/uid
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [userUid]
+  );
+  const [section, setSection] = useState<ActiveSection>(initialNav.section);
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(initialNav.selectedCardId);
+  const [layoutMode, setLayoutMode] = useState<'grid' | 'list'>(initialNav.layoutMode);
+  const [folderViewMode, setFolderViewMode] = useState<'grid' | 'list'>(initialNav.folderViewMode);
+  const pendingOverlayRestoreRef = useRef<{
+    mediaFileId: string | null;
+    selectedFileId: string | null;
+    textFileId: string | null;
+  }>({
+    mediaFileId: initialNav.mediaFileId,
+    selectedFileId: initialNav.selectedFileId,
+    textFileId: initialNav.textFileId,
+  });
+  const hasExplicitLayoutRef = useRef<boolean>(initialNav.hasExplicitLayout);
+  const prevDefaultLayoutRef = useRef(appSettings.defaultCardLayout);
+  const hasInAppHistoryRef = useRef(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [settingsPopupOpen, setSettingsPopupOpen] = useState(false);
   const [qrisModalOpen, setQrisModalOpen] = useState(isGuest ? false : initialQrisOpen);
@@ -216,7 +367,12 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
   const [copiedLoginDomain, setCopiedLoginDomain] = useState(false);
 
   React.useEffect(() => {
-    setLayoutMode(appSettings.defaultCardLayout);
+    if (prevDefaultLayoutRef.current !== appSettings.defaultCardLayout) {
+      prevDefaultLayoutRef.current = appSettings.defaultCardLayout;
+      if (!hasExplicitLayoutRef.current) {
+        setLayoutMode(appSettings.defaultCardLayout);
+      }
+    }
   }, [appSettings.defaultCardLayout]);
 
   React.useEffect(() => {
@@ -231,8 +387,10 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     }
   }, [initialQrisOpen]);
 
-  const [categoryFilter, setCategoryFilter] = useState<'semua' | FileCategory>('semua');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<'semua' | FileCategory>(
+    initialNav.categoryFilter
+  );
+  const [searchQuery, setSearchQuery] = useState(initialNav.searchQuery);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [globalSearchQuery, setGlobalSearchQuery] = useState('');
 
@@ -467,6 +625,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     if (selectedCardIdRef.current !== cardId) {
       setSelectedCardId(cardId);
       if (typeof window !== 'undefined') {
+        hasInAppHistoryRef.current = true;
         window.history.pushState({ brankasNav: true, layer: 'card', detail: cardId }, '');
       }
     }
@@ -481,6 +640,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     if (sectionRef.current !== nextSection) {
       setSection(nextSection);
       if (typeof window !== 'undefined') {
+        hasInAppHistoryRef.current = true;
         window.history.pushState(
           { brankasNav: true, layer: 'section', detail: nextSection },
           ''
@@ -496,6 +656,7 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
 
   const goBackFromCard = useCallback(() => {
     if (
+      hasInAppHistoryRef.current &&
       typeof window !== 'undefined' &&
       window.history.state?.brankasNav === true &&
       window.history.state?.layer === 'card'
@@ -505,6 +666,54 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     }
     setSelectedCardId(null);
   }, []);
+
+  // Sync current page, card, view preferences, and open preview IDs for browser refresh
+  useEffect(() => {
+    if (typeof window === 'undefined' || !userUid) return;
+
+    const pending = pendingOverlayRestoreRef.current;
+    const stateToSave: PersistedNavState = {
+      uid: userUid,
+      section,
+      selectedCardId,
+      folderViewMode,
+      layoutMode,
+      categoryFilter,
+      searchQuery,
+      mediaFileId: mediaPreviewTarget?.fileId ?? pending.mediaFileId ?? null,
+      selectedFileId: selectedFile?.fileId ?? pending.selectedFileId ?? null,
+      textFileId: decryptedViewer?.file.fileId ?? pending.textFileId ?? null,
+    };
+
+    try {
+      window.localStorage.setItem(NAV_STORAGE_KEY, JSON.stringify(stateToSave));
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    let nextHash = '';
+    if (section === 'vault' && selectedCardId) {
+      nextHash = `#s=vault&c=${encodeURIComponent(selectedCardId)}`;
+    } else if (section !== 'vault') {
+      nextHash = `#s=${encodeURIComponent(section)}`;
+    }
+
+    if (window.location.hash !== nextHash) {
+      const baseUrl = window.location.pathname + window.location.search;
+      window.history.replaceState(window.history.state, '', baseUrl + nextHash);
+    }
+  }, [
+    userUid,
+    section,
+    selectedCardId,
+    folderViewMode,
+    layoutMode,
+    categoryFilter,
+    searchQuery,
+    mediaPreviewTarget?.fileId,
+    selectedFile?.fileId,
+    decryptedViewer?.file.fileId,
+  ]);
 
   const refreshOfflineQueueCount = useCallback(async () => {
     if (isGuest || !userUid || userUid === 'guest') {
@@ -683,7 +892,14 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     [allMenuCards, selectedCardId]
   );
 
-  const isInsideCard = section === 'vault' && Boolean(activeCard);
+  const isRestoringCard = section === 'vault' && Boolean(selectedCardId) && !activeCard && filesLoading;
+  const isInsideCard = section === 'vault' && (Boolean(activeCard) || isRestoringCard);
+
+  useEffect(() => {
+    if (!filesLoading && section === 'vault' && selectedCardId && !activeCard) {
+      setSelectedCardId(null);
+    }
+  }, [filesLoading, section, selectedCardId, activeCard]);
 
   // Auto-dismiss bottom status & error notifications after 5 seconds
   useEffect(() => {
@@ -1167,55 +1383,162 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
     }
   };
 
+  // Restore any open file details drawer / media preview / text viewer after page refresh
+  const promptedUnlockForRestoreRef = useRef(false);
+  useEffect(() => {
+    if (filesLoading) return;
+    const pending = pendingOverlayRestoreRef.current;
+    if (!pending.selectedFileId && !pending.mediaFileId && !pending.textFileId) return;
+
+    if (pending.selectedFileId) {
+      const target = files.find((f) => f.fileId === pending.selectedFileId) || null;
+      pending.selectedFileId = null;
+      if (target) {
+        setSelectedFile(target);
+      }
+    }
+
+    if (pending.mediaFileId || pending.textFileId) {
+      if (!passphrase) {
+        if (!promptedUnlockForRestoreRef.current) {
+          promptedUnlockForRestoreRef.current = true;
+          setPassModalOpen(true);
+        }
+        return;
+      }
+
+      if (pending.mediaFileId) {
+        const mediaId = pending.mediaFileId;
+        pending.mediaFileId = null;
+        const target = files.find((f) => f.fileId === mediaId) || null;
+        if (target && isMediaPreviewable(target)) {
+          setMediaPreviewTarget(target);
+        }
+      }
+
+      if (pending.textFileId) {
+        const textId = pending.textFileId;
+        pending.textFileId = null;
+        const target = files.find((f) => f.fileId === textId) || null;
+        if (target) {
+          void handleViewDecryptedText(target);
+        }
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filesLoading, files, passphrase]);
+
+  // Silent background thumbnail backfill for Drive-only photos/videos missing encryptedThumb
+  const thumbBackfillAttemptedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (filesLoading || !passphrase || !accessToken || isFeatureLocked) return;
+
+    const candidates = files
+      .filter(
+        (f) =>
+          !f.encryptedThumb &&
+          !f.inlineCiphertext &&
+          f.driveFileId &&
+          f.driveFileId !== 'firestore_inline' &&
+          f.storageProvider !== 'firestore' &&
+          isMediaPreviewable(f) &&
+          f.originalSize <= 25 * 1024 * 1024 &&
+          !thumbBackfillAttemptedRef.current.has(f.fileId)
+      )
+      .slice(0, 10);
+
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    const runBackfill = async () => {
+      for (const file of candidates) {
+        if (cancelled) break;
+        thumbBackfillAttemptedRef.current.add(file.fileId);
+        try {
+          let encryptedBytes = await getCachedEncryptedContainer(file.fileId);
+          if (!encryptedBytes) {
+            if (!navigator.onLine) continue;
+            encryptedBytes = await downloadEncryptedBlobFromDrive(accessToken, file.driveFileId);
+            void cacheEncryptedContainer(file.fileId, encryptedBytes);
+          }
+          if (cancelled) break;
+          const { payload, algo } = await decryptVaultContainer(encryptedBytes, passphrase);
+          const restoredBytes = decompressLossless(payload, algo);
+          const copyBuffer = new Uint8Array(restoredBytes.byteLength);
+          copyBuffer.set(restoredBytes);
+          const blob = new Blob([copyBuffer.buffer], {
+            type: file.mimeType || 'application/octet-stream',
+          });
+          const thumb = await generateEncryptedMediaThumbnail(
+            blob,
+            file.mimeType,
+            file.originalName,
+            passphrase
+          );
+          if (thumb && !cancelled) {
+            await saveVaultFileThumb(file.fileId, thumb);
+          }
+        } catch (err) {
+          if (err instanceof DriveAuthExpiredError) {
+            // Stop silently if token expired so we never force a popup
+            break;
+          }
+          // Non-fatal: individual files can still generate thumb when manually opened
+        }
+      }
+    };
+
+    void runBackfill();
+    return () => {
+      cancelled = true;
+    };
+  }, [files, filesLoading, passphrase, accessToken, isFeatureLocked]);
+
   const handleConfirmDeleteFile = async () => {
-    if (!deleteTarget) return;
+    const target = deleteTarget;
+    if (!target) return;
+
     setIsDeleting(true);
     setStatusNotice(null);
 
     const isFirestoreOnly =
-      deleteTarget.storageProvider === 'firestore' ||
-      deleteTarget.driveFileId === 'firestore_inline';
+      target.storageProvider === 'firestore' ||
+      target.driveFileId === 'firestore_inline';
 
     try {
-      if (!isFirestoreOnly) {
-        let token = accessToken;
-        if (!token && deleteTarget.storageProvider !== 'both') {
-          token = await onRefreshDriveAuth();
-        }
-        if (token) {
-          try {
-            await deleteDriveFile(token, deleteTarget.driveFileId);
-          } catch (err) {
-            if (err instanceof DriveAuthExpiredError) {
-              const refreshed = await onRefreshDriveAuth();
-              if (refreshed) {
-                await deleteDriveFile(refreshed, deleteTarget.driveFileId);
-              } else if (deleteTarget.storageProvider !== 'both') {
-                throw err;
-              }
-            } else if (deleteTarget.storageProvider !== 'both') {
-              throw err;
-            }
-          }
-        } else if (deleteTarget.storageProvider !== 'both') {
-          throw new Error('Izin akses Google Drive diperlukan untuk menghapus file dari Drive.');
+      await deleteVaultFileRecord(target.fileId);
+
+      if (selectedFile?.fileId === target.fileId) {
+        setSelectedFile(null);
+      }
+      if (mediaPreviewTarget?.fileId === target.fileId) {
+        setMediaPreviewTarget(null);
+      }
+      if (decryptedViewer?.file.fileId === target.fileId) {
+        setDecryptedViewer(null);
+      }
+      setDeleteTarget(null);
+
+      void removeCachedEncryptedContainer(target.fileId);
+
+      if (!isFirestoreOnly && target.driveFileId && target.driveFileId !== 'firestore_inline') {
+        if (accessToken) {
+          void deleteDriveFile(accessToken, target.driveFileId).catch(() => {
+            enqueuePendingDriveDelete(userUid, target.driveFileId);
+          });
+        } else {
+          enqueuePendingDriveDelete(userUid, target.driveFileId);
         }
       }
 
-      await deleteVaultFileRecord(deleteTarget.fileId);
-      if (selectedFile?.fileId === deleteTarget.fileId) {
-        setSelectedFile(null);
-      }
-      if (mediaPreviewTarget?.fileId === deleteTarget.fileId) {
-        setMediaPreviewTarget(null);
-      }
       setStatusNotice({
         type: 'success',
         message: isFirestoreOnly
-          ? `${deleteTarget.originalName} telah dihapus dari Brankas Cloud.`
-          : `${deleteTarget.originalName} telah dihapus dari Google Drive dan indeks brankas.`,
+          ? `${target.originalName} telah dihapus dari Brankas Cloud.`
+          : accessToken
+          ? `${target.originalName} telah dihapus dari Google Drive dan indeks brankas.`
+          : `${target.originalName} telah dihapus dari brankas.`,
       });
-      setDeleteTarget(null);
     } catch (err) {
       setStatusNotice({
         type: 'error',
@@ -2350,7 +2673,12 @@ export const VaultDashboard: React.FC<VaultDashboardProps> = ({
                     </div>
                   </section>
                 </>
-              ) : (
+              ) : isRestoringCard ? (
+                <div className="flex-1 flex flex-col items-center justify-center py-20 gap-3 text-slate-400">
+                  <Loader2 className="w-6 h-6 animate-spin text-emerald-400" />
+                  <p className="text-xs font-medium">Memuat kartu brankas...</p>
+                </div>
+              ) : !activeCard ? null : (
                 <CardFolderWorkspace
                   activeCard={activeCard}
                   files={filteredFiles}

@@ -21,7 +21,7 @@ import {
   verifyPassphraseCanary,
   wrapSessionPassphrase,
 } from './lib/cryptoVault';
-import { ensureVaultFolder, fetchDriveQuota } from './lib/driveClient';
+import { ensureVaultFolder, fetchDriveQuota, flushPendingDriveDeletes } from './lib/driveClient';
 import {
   getVaultConfig,
   hasAnyVaultFiles,
@@ -77,7 +77,14 @@ function BrankasApp() {
   const [externalError, setExternalError] = useState<string | null>(null);
   const justSignedInUidRef = useRef<string | null>(null);
   const resolvingFolderUidRef = useRef<string | null>(null);
-  const [themeMode, setThemeMode] = useState<'dark' | 'light'>('dark');
+  const [themeMode, setThemeMode] = useState<'dark' | 'light'>(() => {
+    if (typeof window === 'undefined') return 'dark';
+    try {
+      return localStorage.getItem('brankas_theme_mode') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
   const [appSettings, setAppSettings] = useState<AppSettingsRecord>({
     ...DEFAULT_APP_SETTINGS,
     updatedByUid: 'system',
@@ -136,6 +143,11 @@ function BrankasApp() {
       root.classList.add('dark');
     } else {
       root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem('brankas_theme_mode', themeMode);
+    } catch {
+      // ignore storage errors
     }
   }, [themeMode]);
 
@@ -430,6 +442,8 @@ function BrankasApp() {
 
     if (!hasActiveAccess) return;
 
+    void flushPendingDriveDeletes(user.uid, accessToken);
+
     fetchDriveQuota(accessToken)
       .then((q) => {
         if (q) setDriveQuota(q);
@@ -629,6 +643,14 @@ function BrankasApp() {
       } catch {
         // ignore
       }
+    }
+    try {
+      localStorage.removeItem('brankas_nav_state_v1');
+      if (typeof window !== 'undefined' && window.location.hash) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    } catch {
+      // ignore
     }
     setPassphrase(null);
     pendingPassphraseRef.current = null;
